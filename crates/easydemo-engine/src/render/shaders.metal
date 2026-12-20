@@ -1,0 +1,157 @@
+#include <metal_stdlib>
+using namespace metal;
+
+// Every draw is one axis-aligned quad in output pixel space.
+struct Quad {
+    float4 rect;     // x, y, w, h (output px, top-left origin)
+    float4 color;    // tint / solid color (premultiplied not required)
+    float4 params;   // x: corner radius, y: softness/blur, z: mode, w: opacity
+    float4 uv;       // u0, v0, u1, v1 for textured modes
+    float4 extra;    // mode-specific
+    float4 extra2;   // mode-specific
+    float2 viewport; // output size
+    float2 _pad;
+};
+
+// Background description for the procedural wallpaper / gradient.
+struct Bg {
+    float4 c0;      // corner colors (tl, tr, bl, br) or gradient from/to
+    float4 c1;
+    float4 c2;
+    float4 c3;
+    float4 accent;
+    float4 p;       // x: kind (0 wallpaper,1 gradient,2 color,3 image), y: angle (rad), z: wave, w: seed
+};
+
+struct VOut {
+    float4 pos [[position]];
+    float2 local;   // pixel position inside the quad
+    float2 uv;
+};
+
+vertex VOut quad_vs(uint vid [[vertex_id]], constant Quad& q [[buffer(0)]]) {
+    float2 corner = float2(vid & 1, vid >> 1);
+    float2 p = q.rect.xy + corner * q.rect.zw;
+    float2 ndc = float2(p.x / q.viewport.x * 2.0 - 1.0, 1.0 - p.y / q.viewport.y * 2.0);
+    VOut o;
+    o.pos = float4(ndc, 0.0, 1.0);
+    o.local = corner * q.rect.zw;
+    o.uv = mix(q.uv.xy, q.uv.zw, corner);
+    return o;
+}
+
+// Signed distance to a rounded rect centered at origin with half-size b.
+float sd_round_rect(float2 p, float2 b, float r) {
+    float2 q = abs(p) - b + r;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+float hash21(float2 p) {
+    p = fract(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float3 wallpaper(float2 uv, constant Bg& bg) {
+    float wave = bg.p.z;
+    // Domain-warped coordinates for soft flowing bands.
+    float2 w = uv;
+    w.x += 0.08 * wave * sin(uv.y * 5.0 + 1.3);
+    w.y += 0.08 * wave * sin(uv.x * 4.0 + 0.7);
+    float3 top = mix(bg.c0.rgb, bg.c1.rgb, smoothstep(0.0, 1.0, w.x));
+    float3 bot = mix(bg.c2.rgb, bg.c3.rgb, smoothstep(0.0, 1.0, w.x));
+    float3 col = mix(top, bot, smoothstep(0.0, 1.0, w.y));
+    // Large glowing arcs.
+    float2 c1 = float2(1.15, -0.25);
+    float d1 = abs(length((uv - c1) * float2(1.0, 1.25)) - 0.95);
+    float2 c2 = float2(-0.2, 1.2);
+    float d2 = abs(length((uv - c2) * float2(1.2, 1.0)) - 0.85);
+    float glow = exp(-d1 * 18.0) * 0.55 + exp(-d2 * 14.0) * 0.4;
+    col = mix(col, bg.accent.rgb, clamp(glow * wave * 0.6, 0.0, 0.8));
+    // Subtle vignette.
+    float v = smoothstep(1.25, 0.35, length(uv - 0.5));
+    col *= mix(0.82, 1.0, v);
+    // Dither to avoid banding.
+    col += (hash21(uv * 1000.0 + bg.p.w) - 0.5) / 255.0;
+    return col;
+}
+
+fragment float4 background_fs(VOut in [[stage_in]], constant Quad& q [[buffer(0)]], constant Bg& bg [[buffer(1)]],
+                              texture2d<float> img [[texture(0)]], sampler s [[sampler(0)]]) {
+    float2 uv = in.local / q.rect.zw;
+    float kind = bg.p.x;
+    float3 col;
+    if (kind < 0.5) {
+        col = wallpaper(uv, bg);
+    } else if (kind < 1.5) {
+        float a = bg.p.y;
+        float2 dir = float2(cos(a), sin(a));
+        float t = dot(uv - 0.5, dir) / (abs(dir.x) + abs(dir.y)) + 0.5;
+        col = mix(bg.c0.rgb, bg.c1.rgb, clamp(t, 0.0, 1.0));
+        col += (hash21(uv * 1000.0) - 0.5) / 255.0;
+    } else if (kind < 2.5) {
+        col = bg.c0.rgb;
+    } else {
+        // cover-fit image; uv already provided by CPU
+        col = img.sample(s, in.uv).rgb;
+    }
+    return float4(col, 1.0) * q.params.w;
+}
+
+// Soft drop shadow for a rounded rect. extra.xy = shadow offset, params.y = blur radius.
+fragment float4 shadow_fs(VOut in [[stage_in]], constant Quad& q [[buffer(0)]]) {
+    float2 center = q.rect.zw * 0.5 - q.extra.xy;
+    float2 half_size = q.extra.zw * 0.5;
+    float blur = max(q.params.y, 1.0);
+    float d = sd_round_rect(in.local - center, half_size, q.params.x);
+    float a = 1.0 - smoothstep(-blur, blur, d);
+    a = a * a;
+    return float4(0.0, 0.0, 0.0, a * q.color.a * q.params.w);
+}
+
+// The recorded screen: textured rounded rect with optional inset border.
+fragment float4 screen_fs(VOut in [[stage_in]], constant Quad& q [[buffer(0)]],
+                          texture2d<float> tex [[texture(0)]], sampler s [[sampler(0)]]) {
+    float2 half_size = q.rect.zw * 0.5;
+    float d = sd_round_rect(in.local - half_size, half_size, q.params.x);
+    float aa = max(q.params.y, 0.75);
+    float mask = 1.0 - smoothstep(-aa, aa, d);
+    float4 c = tex.sample(s, in.uv);
+    c.a = 1.0;
+    // Inset hairline.
+    float inset = q.extra.x;
+    if (inset > 0.0) {
+        float w = q.extra.y;
+        float band = 1.0 - smoothstep(0.0, w, abs(d + w * 0.5));
+        c.rgb = mix(c.rgb, float3(1.0), band * inset * 0.35);
+    }
+    return float4(c.rgb, 1.0) * mask * q.params.w;
+}
+
+// Generic textured sprite (cursor), straight alpha.
+fragment float4 sprite_fs(VOut in [[stage_in]], constant Quad& q [[buffer(0)]],
+                          texture2d<float> tex [[texture(0)]], sampler s [[sampler(0)]]) {
+    float4 c = tex.sample(s, in.uv);
+    return float4(c.rgb * c.a, c.a) * q.params.w;
+}
+
+// Expanding click ring. params.y = ring thickness.
+fragment float4 ring_fs(VOut in [[stage_in]], constant Quad& q [[buffer(0)]]) {
+    float2 c = q.rect.zw * 0.5;
+    float r = q.rect.z * 0.5 - q.params.y;
+    float d = abs(length(in.local - c) - r);
+    float a = 1.0 - smoothstep(q.params.y * 0.5 - 1.0, q.params.y * 0.5 + 1.0, d);
+    float fill = (1.0 - smoothstep(r - 1.0, r + 1.0, length(in.local - c))) * 0.18;
+    float alpha = max(a, fill) * q.color.a * q.params.w;
+    return float4(q.color.rgb * alpha, alpha);
+}
+
+// Camera bubble: textured shape with mask. params.x = radius (circle when >= half size).
+fragment float4 camera_fs(VOut in [[stage_in]], constant Quad& q [[buffer(0)]],
+                          texture2d<float> tex [[texture(0)]], sampler s [[sampler(0)]]) {
+    float2 half_size = q.rect.zw * 0.5;
+    float d = sd_round_rect(in.local - half_size, half_size, q.params.x);
+    float mask = 1.0 - smoothstep(-0.75, 0.75, d);
+    float4 c = tex.sample(s, in.uv);
+    return float4(c.rgb, 1.0) * mask * q.params.w;
+}

@@ -60,3 +60,6 @@ PRODUCT_VISION.md
 INSTRUCTIONS.md
 CLAUDE.md
 .claude/*
+# Rust
+/target
+!Cargo.lock

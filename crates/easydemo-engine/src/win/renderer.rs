@@ -480,6 +480,11 @@ pub fn create_pixel_buffer(width: u32, height: u32) -> anyhow::Result<Picture> {
     texture(width, height, DXGI_FORMAT_B8G8R8A8_UNORM, DRAWN, false, None)
 }
 
+/// A mask from 8-bit values, a row of `width` after another.
+pub(crate) fn mask_from(width: u32, height: u32, bytes: &[u8]) -> anyhow::Result<Mask> {
+    texture(width, height, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE, false, Some((bytes, width)))
+}
+
 pub fn picture_size(p: &Picture) -> (u32, u32) {
     (p.width, p.height)
 }

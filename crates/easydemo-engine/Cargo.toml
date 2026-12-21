@@ -54,6 +54,7 @@ windows = { version = "0.62", features = [
     "Win32_Devices_FunctionDiscovery",
     "Graphics_DirectX_Direct3D11",
     "Graphics_Capture",
+    "AI_MachineLearning",
     "Foundation",
     "Foundation_Collections",
     "Graphics_Imaging",

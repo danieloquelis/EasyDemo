@@ -5,7 +5,11 @@
 
 A free, open-source screen recorder for macOS. Professional-quality recordings shouldn't be behind a paywall. For those who want a quick styled screen recording.
 
-![EasyDemo Preview](assets/AppPreview.png)
+![The EasyDemo editor](assets/screenshots/editor.png)
+
+| Record | Zoom on clicks | Captions |
+| --- | --- | --- |
+| ![The record bar and the menu bar menu](assets/screenshots/record.png) | ![A zoom that follows a click](assets/screenshots/zoom.png) | ![Captions made from speech](assets/screenshots/captions.png) |
 
 ## Description
 

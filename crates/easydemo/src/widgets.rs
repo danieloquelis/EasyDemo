@@ -224,3 +224,24 @@ pub fn vdivider(h: Pixels) -> Div {
 pub fn any(e: impl IntoElement) -> AnyElement {
     e.into_any_element()
 }
+
+struct Tip(SharedString);
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(9.))
+            .py(px(5.))
+            .rounded(px(7.))
+            .bg(c(0x2c2c32))
+            .border_1()
+            .border_color(white(0.12))
+            .text_size(px(12.))
+            .text_color(c(TEXT))
+            .child(self.0.clone())
+    }
+}
+
+/// For `.tooltip(tip("…"))`.
+pub fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    move |_, cx| cx.new(|_| Tip(text.into())).into()
+}

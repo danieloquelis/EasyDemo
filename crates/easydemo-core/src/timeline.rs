@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::cursor::Click;
+use crate::style::SceneKind;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Clip {
@@ -47,11 +48,44 @@ pub struct ZoomSegment {
     pub instant: bool,
 }
 
+/// Shows another camera layout for part of the video.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct LayoutBlock {
+    pub id: u64,
+    /// Source time range.
+    pub start: f64,
+    pub end: f64,
+    pub scene: SceneKind,
+}
+
+/// The scene at one moment. While `t` < 1 the picture is moving from `from` to `to`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneMix {
+    pub from: SceneKind,
+    pub to: SceneKind,
+    pub t: f32,
+}
+
+impl SceneMix {
+    pub fn any(&self, f: impl Fn(SceneKind) -> bool) -> bool {
+        f(self.to) || (self.t < 1.0 && f(self.from))
+    }
+}
+
+/// Tracks of blocks that live in source time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Track {
+    Zoom,
+    Layout,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Timeline {
     pub source_duration: f64,
     pub clips: Vec<Clip>,
     pub zooms: Vec<ZoomSegment>,
+    #[serde(default)]
+    pub layouts: Vec<LayoutBlock>,
     #[serde(default)]
     pub next_id: u64,
 }
@@ -64,6 +98,8 @@ impl Default for Timeline {
 
 pub const DEFAULT_ZOOM: f64 = 2.0;
 pub const MIN_ZOOM_LEN: f64 = 0.5;
+/// Seconds it takes to move between layouts.
+pub const SCENE_SECONDS: f64 = 0.55;
 
 impl Timeline {
     pub fn new(source_duration: f64) -> Self {
@@ -71,6 +107,7 @@ impl Timeline {
             source_duration,
             clips: vec![Clip { id: 1, start: 0.0, end: source_duration, speed: 1.0 }],
             zooms: Vec::new(),
+            layouts: Vec::new(),
             next_id: 2,
         }
     }
@@ -168,6 +205,73 @@ impl Timeline {
         self.zooms.retain(|z| z.end - z.start >= 0.05);
     }
 
+    /// Show `scene` from `start`, without covering other blocks. Inside an existing block, changes that one.
+    pub fn add_layout(&mut self, start: f64, len: f64, scene: SceneKind) -> Option<u64> {
+        if let Some(b) = self.layouts.iter_mut().find(|b| start >= b.start && start < b.end) {
+            b.scene = scene;
+            return Some(b.id);
+        }
+        let end = (start + len).min(self.source_duration);
+        let next = self.layouts.iter().map(|b| b.start).filter(|s| *s >= start).fold(end, f64::min);
+        let prev = self.layouts.iter().map(|b| b.end).filter(|e| *e <= start).fold(0.0, f64::max);
+        // Near the end, begin earlier so the block stays easy to grab.
+        let start = start.min(next - 1.0).max(prev);
+        if next - start < 0.3 {
+            return None;
+        }
+        let id = self.alloc_id();
+        self.layouts.push(LayoutBlock { id, start, end: next, scene });
+        self.normalize_layouts();
+        Some(id)
+    }
+
+    pub fn normalize_layouts(&mut self) {
+        let dur = self.source_duration;
+        self.layouts.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let mut at = 0.0;
+        for b in &mut self.layouts {
+            b.start = b.start.clamp(at, dur.max(at));
+            b.end = b.end.clamp(b.start, dur.max(b.start));
+            at = b.end;
+        }
+        self.layouts.retain(|b| b.end - b.start >= 0.05);
+    }
+
+    /// Start and end of a block, for dragging.
+    pub fn block_mut(&mut self, track: Track, id: u64) -> Option<(&mut f64, &mut f64)> {
+        match track {
+            Track::Zoom => self.zooms.iter_mut().find(|z| z.id == id).map(|z| (&mut z.start, &mut z.end)),
+            Track::Layout => self.layouts.iter_mut().find(|b| b.id == id).map(|b| (&mut b.start, &mut b.end)),
+        }
+    }
+
+    pub fn scene_at(&self, s: f64, default: SceneKind) -> SceneMix {
+        let mut from = default;
+        let mut to = default;
+        // Time of the last change.
+        let mut at = f64::NEG_INFINITY;
+        let mut last_end = 0.0;
+        for b in &self.layouts {
+            if b.start > s {
+                break;
+            }
+            if b.start > last_end + 1e-6 && to != default {
+                (from, to, at) = (to, default, last_end);
+            }
+            if b.start <= 0.0 {
+                to = b.scene;
+            } else if b.scene != to {
+                (from, to, at) = (to, b.scene, b.start);
+            }
+            last_end = b.end;
+        }
+        if s >= last_end && to != default {
+            (from, to, at) = (to, default, last_end);
+        }
+        let x = ((s - at) / SCENE_SECONDS).clamp(0.0, 1.0) as f32;
+        SceneMix { from, to, t: x * x * x * (x * (x * 6.0 - 15.0) + 10.0) }
+    }
+
     /// Generate zoom segments from click activity (replacing existing auto ones).
     pub fn auto_zooms(&mut self, clicks: &[Click]) {
         self.zooms.clear();
@@ -249,6 +353,45 @@ mod tests {
         tl.add_zoom(3.0, 6.0, 2.0, ZoomTarget::Auto);
         assert_eq!(tl.zooms.len(), 2);
         assert!(tl.zooms[1].start >= tl.zooms[0].end);
+    }
+
+    #[test]
+    fn scenes_change_smoothly_at_block_edges() {
+        use SceneKind::*;
+        let mut tl = Timeline::new(20.0);
+        assert_eq!(tl.scene_at(5.0, Overlay), SceneMix { from: Overlay, to: Overlay, t: 1.0 });
+        tl.add_layout(4.0, 3.0, Split).unwrap();
+        tl.add_layout(7.0, 3.0, Camera).unwrap();
+        let at = |s| tl.scene_at(s, Overlay);
+        assert_eq!((at(3.9).to, at(3.9).t), (Overlay, 1.0));
+        assert_eq!((at(4.0).from, at(4.0).to, at(4.0).t), (Overlay, Split, 0.0));
+        assert_eq!((at(6.0).to, at(6.0).t), (Split, 1.0));
+        assert_eq!((at(7.2).from, at(7.2).to), (Split, Camera));
+        assert_eq!((at(10.1).from, at(10.1).to), (Camera, Overlay));
+        assert_eq!((at(15.0).to, at(15.0).t), (Overlay, 1.0));
+        // No jump anywhere: a change always starts from what was on screen.
+        let mut last = at(0.0);
+        for k in 1..2000 {
+            let m = at(k as f64 * 0.01);
+            if m.to != last.to {
+                assert!(m.from == last.to && m.t < 0.05 && last.t > 0.99, "{last:?} -> {m:?}");
+            }
+            last = m;
+        }
+    }
+
+    #[test]
+    fn layout_blocks_never_overlap() {
+        let mut tl = Timeline::new(10.0);
+        let a = tl.add_layout(3.0, 3.0, SceneKind::Split).unwrap();
+        // Before another block: shortened. Inside it: changes it. At the very end: moved back.
+        tl.add_layout(1.0, 3.0, SceneKind::Camera).unwrap();
+        assert_eq!(tl.layouts[0].end, 3.0);
+        assert_eq!(tl.add_layout(4.0, 3.0, SceneKind::Cutout), Some(a));
+        assert_eq!(tl.layouts.len(), 2);
+        tl.add_layout(9.9, 3.0, SceneKind::Screen).unwrap();
+        assert!(tl.layouts[2].end - tl.layouts[2].start >= 0.99);
+        assert!(tl.layouts.windows(2).all(|w| w[0].end <= w[1].start));
     }
 
     #[test]

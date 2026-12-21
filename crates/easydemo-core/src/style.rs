@@ -121,6 +121,33 @@ pub enum CameraLayout {
     Cutout,
 }
 
+/// What a moment of the video shows.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SceneKind {
+    Overlay,
+    Split,
+    Cutout,
+    /// The camera fills the frame.
+    Camera,
+    /// No camera.
+    Screen,
+}
+
+impl SceneKind {
+    pub const ALL: [SceneKind; 5] =
+        [SceneKind::Overlay, SceneKind::Split, SceneKind::Cutout, SceneKind::Camera, SceneKind::Screen];
+    pub fn label(self) -> &'static str {
+        match self {
+            SceneKind::Overlay => "Overlay",
+            SceneKind::Split => "Split screen",
+            SceneKind::Cutout => "Cutout",
+            SceneKind::Camera => "Camera only",
+            SceneKind::Screen => "No camera",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SplitRatio {
@@ -271,6 +298,18 @@ impl Default for CameraStyle {
     }
 }
 
+impl CameraStyle {
+    /// Scene used wherever the timeline has no layout block.
+    pub fn default_scene(&self) -> SceneKind {
+        match self.layout {
+            _ if !self.visible => SceneKind::Screen,
+            CameraLayout::Overlay => SceneKind::Overlay,
+            CameraLayout::Split => SceneKind::Split,
+            CameraLayout::Cutout => SceneKind::Cutout,
+        }
+    }
+}
+
 /// How quickly the zoom settles.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -323,6 +362,8 @@ pub struct EditStyle {
     /// Motion blur while the camera pans/zooms, 0..1.
     pub motion_blur: f32,
     pub screen_motion: ScreenMotion,
+    /// Used part of the recording: left, top, right, bottom in 0..1.
+    pub screen_crop: [f32; 4],
     pub system_volume: f32,
     pub mic_volume: f32,
 }
@@ -341,6 +382,7 @@ impl Default for EditStyle {
             camera: CameraStyle::default(),
             motion_blur: 0.35,
             screen_motion: ScreenMotion::default(),
+            screen_crop: [0.0, 0.0, 1.0, 1.0],
             system_volume: 1.0,
             mic_volume: 1.0,
         }

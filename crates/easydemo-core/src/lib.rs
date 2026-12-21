@@ -13,5 +13,5 @@ pub use camera::{CameraFrame, CameraTrack};
 pub use cursor::{Click, CursorFrame, CursorSample, CursorShape, CursorTrack, SmoothedCursor};
 pub use layout::{OutputLayout, output_layout};
 pub use project::{CaptureSource, Project, ProjectPaths, RecordingMeta, Rect};
-pub use style::{AspectRatio, Background, CameraLayout, CameraStyle, CursorStyle, EditStyle, Rgba, WALLPAPERS};
+pub use style::{AspectRatio, Background, CameraLayout, CameraStyle, SceneKind, CursorStyle, EditStyle, Rgba, WALLPAPERS};
 pub use timeline::{Clip, Timeline, ZoomSegment, ZoomTarget};

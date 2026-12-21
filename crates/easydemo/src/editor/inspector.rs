@@ -13,7 +13,7 @@ use gpui::{
 use super::{Editor, Tab, camera_ui};
 use crate::icons::{Icon, icon};
 use crate::theme::*;
-use crate::widgets::{divider, labeled_slider, section_label, segmented, switch};
+use crate::widgets::{divider, labeled_slider, section_label, segmented, switch, tip};
 
 const GRADIENTS: [(u32, u32); 12] = [
     (0x6a5cff, 0xff6ec4),
@@ -94,20 +94,19 @@ fn rail_button(id: &'static str, i: Icon, active: bool) -> gpui::Stateful<gpui::
 
 /// Vertical list of sections between the preview and the panel.
 pub fn rail(ed: &Editor, cx: &mut Context<Editor>) -> impl IntoElement + use<> {
-    let open = ed.selected_zoom.is_none() && ed.selected_clip.is_none();
+    let open = !ed.has_selection();
     let items = [
-        ("rail-bg", Icon::Background, Tab::Background),
-        ("rail-cursor", Icon::Cursor, Tab::Cursor),
-        ("rail-layout", Icon::CameraLayout, Tab::Layout),
-        ("rail-camera", Icon::PersonFrame, Tab::Camera),
-        ("rail-audio", Icon::Speaker, Tab::Audio),
-        ("rail-motion", Icon::Motion, Tab::Animation),
+        ("rail-bg", Icon::Background, Tab::Background, "Background"),
+        ("rail-cursor", Icon::Cursor, Tab::Cursor, "Cursor"),
+        ("rail-layout", Icon::CameraLayout, Tab::Layout, "Camera layout"),
+        ("rail-camera", Icon::PersonFrame, Tab::Camera, "Camera"),
+        ("rail-audio", Icon::Speaker, Tab::Audio, "Audio"),
+        ("rail-motion", Icon::Motion, Tab::Animation, "Animation"),
     ];
-    div().w(px(54.)).flex_none().flex().flex_col().items_center().gap(px(8.)).pt(px(16.)).children(items.map(|(id, i, tab)| {
-        rail_button(id, i, open && ed.tab == tab).on_click(cx.listener(move |this, _, _, cx| {
+    div().w(px(54.)).flex_none().flex().flex_col().items_center().gap(px(8.)).pt(px(16.)).children(items.map(|(id, i, tab, name)| {
+        rail_button(id, i, open && ed.tab == tab).tooltip(tip(name)).on_click(cx.listener(move |this, _, _, cx| {
             this.tab = tab;
-            this.selected_zoom = None;
-            this.selected_clip = None;
+            this.clear_selection();
             cx.notify();
         }))
     }))
@@ -128,6 +127,8 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
         zoom_panel(ed, cx)
     } else if ed.selected_clip.is_some() {
         clip_panel(ed, cx)
+    } else if ed.selected_layout.is_some() {
+        camera_ui::block_panel(ed, cx)
     } else {
         match ed.tab {
             Tab::Background => background_panel(ed, cx),
@@ -138,7 +139,7 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
             Tab::Audio => audio_panel(ed, cx),
         }
     };
-    let title = (ed.selected_zoom.is_none() && ed.selected_clip.is_none()).then(|| match ed.tab {
+    let title = (!ed.has_selection()).then(|| match ed.tab {
         Tab::Background => "Background",
         Tab::Cursor => "Cursor",
         Tab::Layout => "Camera layout",
@@ -511,7 +512,7 @@ fn audio_panel(ed: &mut Editor, cx: &mut Context<Editor>) -> AnyElement {
 
 const SPEEDS: [f64; 7] = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0];
 
-fn panel_header(i: Icon, title: &str, cx: &mut Context<Editor>) -> impl IntoElement {
+pub fn panel_header(i: Icon, title: &str, cx: &mut Context<Editor>) -> impl IntoElement {
     div()
         .flex()
         .items_center()
@@ -536,8 +537,7 @@ fn panel_header(i: Icon, title: &str, cx: &mut Context<Editor>) -> impl IntoElem
                 .text_size(px(12.5))
                 .child("Done")
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.selected_zoom = None;
-                    this.selected_clip = None;
+                    this.clear_selection();
                     cx.notify();
                 })),
         )

@@ -5,10 +5,11 @@ use std::path::Path;
 use anyhow::Context as _;
 use easydemo_core::camera::CameraTrack;
 use easydemo_core::cursor::{CursorTrack, SmoothedCursor};
-use easydemo_core::layout::{SQUIRCLE_VS_ARC, OutputLayout, output_layout};
+use easydemo_core::layout::{OutputLayout, output_layout};
 use easydemo_core::project::{Project, ProjectPaths};
 use easydemo_core::speech::Speech;
-use easydemo_core::style::{CameraLayout, ScreenMotion};
+use easydemo_core::style::{SceneKind, ScreenMotion};
+use easydemo_core::timeline::SceneMix;
 use objc2::rc::Retained;
 use objc2_core_video::{CVPixelBuffer, CVPixelBufferGetHeight, CVPixelBufferGetWidth};
 
@@ -96,14 +97,25 @@ impl Composer {
     pub fn layout(&self, height: u32) -> OutputLayout {
         let r = &self.project.recording;
         let mut l = output_layout(r.width, r.height, &self.project.style, self.cam.is_some(), height);
-        let corner = (r.corner_px / r.width.max(1) as f64) as f32;
-        if l.split_camera.is_some() {
-            l.content_corner = corner;
-        } else {
-            // Cover the recorded window's own round corners.
-            l.radius = l.radius.max(corner * SQUIRCLE_VS_ARC * l.screen.2);
-        }
+        l.content_corner = (r.corner_px / r.width.max(1) as f64) as f32;
         l
+    }
+
+    /// Layout shown at source time `s`.
+    pub fn scene_at(&self, s: f64) -> SceneMix {
+        let default = self.project.style.camera.default_scene();
+        if self.cam.is_none() {
+            return SceneMix { from: SceneKind::Screen, to: SceneKind::Screen, t: 1.0 };
+        }
+        self.project.timeline.scene_at(s, default)
+    }
+
+    /// Whole recorded picture at source time `s`, for the crop editor.
+    pub fn screen_thumb(&mut self, s: f64, w: u32, h: u32) -> anyhow::Result<image::RgbaImage> {
+        let frame = self.screen.frame_at(s)?.context("no video frame")?.clone();
+        let plain = easydemo_core::style::CameraStyle { mirror: false, ..Default::default() };
+        let mut v = self.renderer.camera_thumbs(&frame.buffer, &plain, &[None], [0.0, 0.0, 1.0, 1.0], w, h)?;
+        v.pop().context("no picture")
     }
 
     pub fn has_camera(&self) -> bool {
@@ -199,15 +211,16 @@ impl Composer {
         let cursor = self.cursor.frame(s, &style.cursor);
         let camera_frame = self.camera_track.at(s);
         let cam_offset = self.project.recording.camera_offset;
+        let scene = self.scene_at(s);
         let cam_frame = match self.cam.as_mut() {
-            Some(c) if style.camera.visible => c.frame_at((s - cam_offset).max(0.0)).ok().flatten().cloned(),
+            Some(c) if scene.any(|k| k != SceneKind::Screen) => c.frame_at((s - cam_offset).max(0.0)).ok().flatten().cloned(),
             _ => None,
         };
         if let Some(f) = &cam_frame {
             self.cam_size = Some((CVPixelBufferGetWidth(&f.buffer) as u32, CVPixelBufferGetHeight(&f.buffer) as u32));
         }
         let person = match &cam_frame {
-            Some(f) if style.camera.layout == CameraLayout::Cutout => self.person_mask(f.pts, &f.buffer),
+            Some(f) if scene.any(|k| k == SceneKind::Cutout) => self.person_mask(f.pts, &f.buffer),
             _ => None,
         };
         let face = match &self.faces {
@@ -222,6 +235,7 @@ impl Composer {
             camera: cam_frame.as_ref().map(|f| &*f.buffer),
             style: &style,
             layout,
+            scene,
             person: person.as_deref(),
             face,
             camera_visibility,

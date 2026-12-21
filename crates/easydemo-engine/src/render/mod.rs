@@ -9,8 +9,9 @@ use std::ptr::NonNull;
 use anyhow::{Context as _, anyhow, bail};
 use easydemo_core::camera::CameraFrame;
 use easydemo_core::cursor::CursorFrame;
-use easydemo_core::layout::{OutputLayout, RectF, SQUIRCLE_EXPONENT, camera_uv, floating_camera};
-use easydemo_core::style::{Background, CameraLayout, CameraStyle, EditStyle, LOOKS, WALLPAPERS};
+use easydemo_core::layout::{OutputLayout, SQUIRCLE_EXPONENT, camera_uv, floating_camera};
+use easydemo_core::style::{Background, CameraStyle, EditStyle, LOOKS, SceneKind, WALLPAPERS};
+use easydemo_core::timeline::SceneMix;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_core_foundation::CFRetained;
@@ -85,9 +86,159 @@ fn camera_corner(roundness: f32, short: f32) -> (f32, f32) {
     (radius, SQUIRCLE_EXPONENT + (2.0 - SQUIRCLE_EXPONENT) * t)
 }
 
-fn lerp_rect(a: RectF, b: RectF, t: f32) -> RectF {
-    let l = |a: f32, b: f32| a + (b - a) * t;
-    (l(a.0, b.0), l(a.1, b.1), l(a.2, b.2), l(a.3, b.3))
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn lerp4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    std::array::from_fn(|i| lerp(a[i], b[i], t))
+}
+
+/// The camera picture of a scene.
+#[derive(Clone, Copy)]
+struct Pic {
+    rect: [f32; 4],
+    /// Corner radius and exponent.
+    corner: (f32, f32),
+    alpha: f32,
+    shadow: f32,
+}
+
+fn mix_pic(a: Option<Pic>, b: Option<Pic>, t: f32) -> Option<Pic> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(Pic {
+            rect: lerp4(a.rect, b.rect, t),
+            corner: (lerp(a.corner.0, b.corner.0, t), lerp(a.corner.1, b.corner.1, t)),
+            alpha: lerp(a.alpha, b.alpha, t),
+            shadow: lerp(a.shadow, b.shadow, t),
+        }),
+        (Some(a), None) => Some(Pic { alpha: a.alpha * (1.0 - t), ..a }),
+        (None, Some(b)) => Some(Pic { alpha: b.alpha * t, ..b }),
+        (None, None) => None,
+    }
+}
+
+/// Everything that moves when the scene changes.
+#[derive(Clone, Copy)]
+struct View {
+    /// Screen rect in output pixels, and the part of the (cropped) recording it shows.
+    screen: [f32; 4],
+    uv: [f32; 4],
+    /// `uv` a moment ago, for motion blur.
+    uv_before: [f32; 4],
+    background: [f32; 4],
+    radius: f32,
+    /// Scale of shadow and border.
+    frame_zoom: f32,
+    /// Keep the pointer inside the screen rect.
+    clip: bool,
+    camera: Option<Pic>,
+    person: Option<Pic>,
+}
+
+impl View {
+    fn mix(a: View, b: View, t: f32) -> View {
+        if t <= 0.0 {
+            return a;
+        }
+        if t >= 1.0 {
+            return b;
+        }
+        let (mut camera, mut person) = (mix_pic(a.camera, b.camera, t), mix_pic(a.person, b.person, t));
+        // Between a camera picture and the cutout only the room fades; the person moves along.
+        let shared = match (a.camera, a.person, b.camera, b.person) {
+            (Some(c), None, None, Some(p)) => Some((lerp4(c.rect, p.rect, t), (3.0 * t).min(1.0))),
+            (None, Some(p), Some(c), None) => Some((lerp4(p.rect, c.rect, t), (3.0 * (1.0 - t)).min(1.0))),
+            _ => None,
+        };
+        if let (Some((rect, solid)), Some(c), Some(p)) = (shared, &mut camera, &mut person) {
+            (c.rect, p.rect, p.alpha) = (rect, rect, solid);
+        }
+        View {
+            screen: lerp4(a.screen, b.screen, t),
+            uv: lerp4(a.uv, b.uv, t),
+            uv_before: lerp4(a.uv_before, b.uv_before, t),
+            background: lerp4(a.background, b.background, t),
+            radius: lerp(a.radius, b.radius, t),
+            frame_zoom: lerp(a.frame_zoom, b.frame_zoom, t),
+            clip: a.clip || b.clip,
+            camera,
+            person,
+        }
+    }
+
+    /// `now` and `before` are in coordinates of the cropped recording. `cam` is the camera's pixel size.
+    fn new(scene: SceneKind, l: &OutputLayout, style: &EditStyle, now: &CameraFrame, before: &CameraFrame, cam: Option<(f32, f32)>) -> View {
+        let (w, h) = (l.width as f32, l.height as f32);
+        let place = l.place(style, scene);
+        let (sx, sy, sw, sh) = place.screen;
+        let cs = &style.camera;
+        let (screen, uv, uv_before, background, frame_zoom);
+        if place.split_camera.is_some() {
+            // The split layout zooms inside the screen's own frame.
+            let part = |f: &CameraFrame| -> [f32; 4] {
+                let half = 0.5 / f.zoom.max(1.0) as f32;
+                let (x, y) = ((f.cx as f32).clamp(half, 1.0 - half), (f.cy as f32).clamp(half, 1.0 - half));
+                [x - half, y - half, x + half, y + half]
+            };
+            (screen, uv, uv_before) = ([sx, sy, sw, sh], part(now), part(before));
+            (background, frame_zoom) = ([0.0, 0.0, w, h], 1.0);
+        } else {
+            // Everything else zooms the whole picture.
+            let clamp_axis = |f: f32, s0: f32, slen: f32, v: f32| -> f32 {
+                let e = (v - slen).max(0.0) / 2.0;
+                let lo = s0 + v / 2.0 - e;
+                let hi = s0 + slen - v / 2.0 + e;
+                if lo > hi { s0 + slen / 2.0 } else { f.clamp(lo, hi) }
+            };
+            // Center of the visible part (output px at zoom 1) and zoom.
+            let view = |f: &CameraFrame| -> (f32, f32, f32) {
+                let z = f.zoom.max(1.0) as f32;
+                let x = clamp_axis(sx + f.cx as f32 * sw, sx, sw, w / z);
+                let y = clamp_axis(sy + f.cy as f32 * sh, sy, sh, h / z);
+                (x, y, z)
+            };
+            let (cx, cy, z) = view(now);
+            let map = |x: f32, y: f32, rw: f32, rh: f32| [(x - cx) * z + w / 2.0, (y - cy) * z + h / 2.0, rw * z, rh * z];
+            let r = map(sx, sy, sw, sh);
+            let (bx, by, bz) = view(before);
+            let back = |px: f32, py: f32| [((px - w / 2.0) / bz + bx - sx) / sw, ((py - h / 2.0) / bz + by - sy) / sh];
+            let (a, b) = (back(r[0], r[1]), back(r[0] + r[2], r[1] + r[3]));
+            (screen, uv, uv_before) = (r, [0.0, 0.0, 1.0, 1.0], [a[0], a[1], b[0], b[1]]);
+            (background, frame_zoom) = (map(0.0, 0.0, w, h), z);
+        }
+
+        let (mut camera, mut person) = (None, None);
+        if let Some((cw, ch)) = cam {
+            let floating = |cutout: bool| {
+                let aspect = (cs.crop[2] - cs.crop[0]) * cw / ((cs.crop[3] - cs.crop[1]) * ch).max(1.0);
+                let r = floating_camera(cs, cutout, w, h, aspect, now.zoom as f32).rect;
+                [r.0, r.1, r.2, r.3]
+            };
+            match scene {
+                SceneKind::Overlay => {
+                    let rect = floating(false);
+                    let corner = camera_corner(cs.roundness, rect[2].min(rect[3]));
+                    camera = Some(Pic { rect, corner, alpha: 1.0, shadow: cs.shadow });
+                }
+                SceneKind::Split => {
+                    let r = place.split_camera.unwrap_or_default();
+                    let corner = if cs.padded { camera_corner(cs.roundness.min(0.55), r.2.min(r.3)) } else { (0.0, SQUIRCLE_EXPONENT) };
+                    let shadow = if cs.padded { cs.shadow } else { 0.0 };
+                    camera = Some(Pic { rect: [r.0, r.1, r.2, r.3], corner, alpha: 1.0, shadow });
+                }
+                SceneKind::Camera => {
+                    camera = Some(Pic { rect: [0.0, 0.0, w, h], corner: (0.0, SQUIRCLE_EXPONENT), alpha: 1.0, shadow: 0.0 });
+                }
+                SceneKind::Cutout => {
+                    person = Some(Pic { rect: floating(true), corner: (0.0, SQUIRCLE_EXPONENT), alpha: 1.0, shadow: 0.0 });
+                }
+                SceneKind::Screen => {}
+            }
+        }
+        let radius = place.radius * frame_zoom;
+        View { screen, uv, uv_before, background, radius, frame_zoom, clip: place.split_camera.is_some(), camera, person }
+    }
 }
 
 fn hex4(h: u32) -> [f32; 4] {
@@ -122,6 +273,7 @@ pub struct FrameInputs<'a> {
     pub camera_visibility: f32,
     pub style: &'a EditStyle,
     pub layout: OutputLayout,
+    pub scene: SceneMix,
     pub camera_frame: CameraFrame,
     /// Zoom camera and pointer at the start of the exposure, for motion blur.
     pub before: CameraFrame,
@@ -508,49 +660,32 @@ impl Renderer {
         let viewport = [w, h];
         let style = inp.style;
 
-        // ---- view transform (zoom camera)
-        let show = if cam.is_some() { inp.camera_visibility.clamp(0.0, 1.0) } else { 0.0 };
-        let split = l.split_camera;
-        // A split camera that hides gives its place to the screen.
-        let (sx, sy, sw, sh) = if split.is_some() { lerp_rect(l.screen_alone, l.screen, show) } else { l.screen };
-        let clamp_axis = |f: f32, s0: f32, slen: f32, v: f32| -> f32 {
-            let e = (v - slen).max(0.0) / 2.0;
-            let lo = s0 + v / 2.0 - e;
-            let hi = s0 + slen - v / 2.0 + e;
-            if lo > hi { s0 + slen / 2.0 } else { f.clamp(lo, hi) }
+        // ---- where everything goes
+        let crop = style.screen_crop;
+        let (crop_w, crop_h) = ((crop[2] - crop[0]).max(0.01), (crop[3] - crop[1]).max(0.01));
+        // Position in the whole recording to position in the used part of it.
+        let cropped = |x: f64, y: f64| ((x as f32 - crop[0]) / crop_w, (y as f32 - crop[1]) / crop_h);
+        let crop_frame = |f: &CameraFrame| {
+            let (x, y) = cropped(f.cx, f.cy);
+            CameraFrame { cx: x.clamp(0.0, 1.0) as f64, cy: y.clamp(0.0, 1.0) as f64, ..*f }
         };
-        // Center of the visible part (output px at zoom 1) and zoom.
-        let view = |f: &CameraFrame| -> (f32, f32, f32) {
-            let z = f.zoom.max(1.0) as f32;
-            let x = clamp_axis(sx + f.cx as f32 * sw, sx, sw, w / z);
-            let y = clamp_axis(sy + f.cy as f32 * sh, sy, sh, h / z);
-            (x, y, z)
-        };
-        let (ccx, ccy, z) = view(&inp.camera_frame);
-        let map = |x: f32, y: f32| -> (f32, f32) { ((x - ccx) * z + w / 2.0, (y - ccy) * z + h / 2.0) };
-        let map_rect = |x: f32, y: f32, rw: f32, rh: f32| -> [f32; 4] {
-            let (ox, oy) = map(x, y);
-            [ox, oy, rw * z, rh * z]
-        };
-        // The split layout zooms inside the screen's own frame, everything else zooms the whole picture.
-        let inner_uv = |f: &CameraFrame| -> [f32; 4] {
-            let half = 0.5 / f.zoom.max(1.0) as f32;
-            let (x, y) = ((f.cx as f32).clamp(half, 1.0 - half), (f.cy as f32).clamp(half, 1.0 - half));
-            [x - half, y - half, x + half, y + half]
-        };
-        let (srect, suv, suv_before) = if split.is_some() {
-            ([sx, sy, sw, sh], inner_uv(&inp.camera_frame), inner_uv(&inp.before))
-        } else {
-            let r = map_rect(sx, sy, sw, sh);
-            let (bx, by, bz) = view(&inp.before);
-            let back = |px: f32, py: f32| [((px - w / 2.0) / bz + bx - sx) / sw, ((py - h / 2.0) / bz + by - sy) / sh];
-            let (a, b) = (back(r[0], r[1]), back(r[0] + r[2], r[1] + r[3]));
-            (r, [0.0, 0.0, 1.0, 1.0], [a[0], a[1], b[0], b[1]])
-        };
-        // Recording position (0..1) to output px.
-        let on_screen = |x: f32, y: f32, uv: &[f32; 4]| -> (f32, f32) {
+        let (now, before) = (crop_frame(&inp.camera_frame), crop_frame(&inp.before));
+        let cam_px = cam.as_ref().map(|(_, t)| (t.width() as f32, t.height() as f32));
+        let view = |scene| View::new(scene, l, style, &now, &before, cam_px);
+        let mut v = View::mix(view(inp.scene.from), view(inp.scene.to), inp.scene.t);
+        let hidden = 1.0 - inp.camera_visibility.clamp(0.0, 1.0);
+        if hidden > 0.0 && !inp.scene.any(|k| k == SceneKind::Camera) {
+            v = View::mix(v, view(SceneKind::Screen), hidden);
+        }
+        let z = now.zoom.max(1.0) as f32;
+        let srect = v.screen;
+        // Position in the used part of the recording to output px.
+        let on_screen = |(x, y): (f32, f32), uv: &[f32; 4]| -> (f32, f32) {
             (srect[0] + (x - uv[0]) / (uv[2] - uv[0]) * srect[2], srect[1] + (y - uv[1]) / (uv[3] - uv[1]) * srect[3])
         };
+        let full_uv = |uv: [f32; 4]| [crop[0] + uv[0] * crop_w, crop[1] + uv[1] * crop_h, crop[0] + uv[2] * crop_w, crop[1] + uv[3] * crop_h];
+        // Output width of the whole recording at the current zoom.
+        let full_w = srect[2] / (v.uv[2] - v.uv[0]) / crop_w;
 
         // ---- prepare mipmapped screen copy
         let sw_px = screen_tex.width();
@@ -623,7 +758,6 @@ impl Renderer {
         };
 
         // ---- background (scaled with the view so zooming feels physical)
-        let bg_rect = if split.is_some() { [0.0, 0.0, w, h] } else { map_rect(0.0, 0.0, w, h) };
         let mut bg = Bg::default();
         let mut bg_tex: Option<Texture> = None;
         let mut bg_uv = [0.0, 0.0, 1.0, 1.0];
@@ -667,13 +801,12 @@ impl Renderer {
                 }
             },
         }
-        let q = Quad { rect: bg_rect, uv: bg_uv, params: [0.0, 0.0, 0.0, 1.0], viewport, ..Default::default() };
+        let q = Quad { rect: v.background, uv: bg_uv, params: [0.0, 0.0, 0.0, 1.0], viewport, ..Default::default() };
         draw(&enc, &self.pipelines.background, &q, Some(bg_tex.as_ref().unwrap_or(&self.dummy)), Some(&bg));
 
         // ---- shadow
-        // Scale of things attached to the frame around the screen.
-        let fz = if split.is_some() { 1.0 } else { z };
-        let radius = l.radius * fz;
+        let fz = v.frame_zoom;
+        let radius = v.radius;
         if style.shadow > 0.01 {
             let blur = (18.0 + 50.0 * style.shadow) * l.scale * fz;
             let off_y = 10.0 * style.shadow * l.scale * fz;
@@ -693,17 +826,21 @@ impl Renderer {
         let q = Quad {
             rect: srect,
             params: [radius, 0.75, SQUIRCLE_EXPONENT, 1.0],
-            uv: suv,
-            extra: [style.inset, (1.5 * l.scale * fz).max(1.0), l.content_corner * sw * z, 0.0],
-            extra2: suv_before,
+            uv: full_uv(v.uv),
+            extra: [style.inset, (1.5 * l.scale * fz).max(1.0), l.content_corner * full_w, 0.0],
+            extra2: full_uv(v.uv_before),
             viewport,
             ..Default::default()
         };
         draw(&enc, &self.pipelines.screen, &q, Some(&mip), None);
 
         // ---- cursor
-        if let Some(c) = inp.cursor.filter(|_| style.cursor.visible) {
-            if split.is_some() {
+        let in_crop = |c: &CursorFrame| {
+            let (x, y) = cropped(c.x, c.y);
+            (-0.002..=1.002).contains(&x) && (-0.002..=1.002).contains(&y)
+        };
+        if let Some(c) = inp.cursor.filter(|c| style.cursor.visible && in_crop(c)) {
+            if v.clip {
                 // Zoomed content must not spill over the camera.
                 let x0 = srect[0].clamp(0.0, w - 1.0) as usize;
                 let y0 = srect[1].clamp(0.0, h - 1.0) as usize;
@@ -711,10 +848,10 @@ impl Renderer {
                 let y1 = (srect[1] + srect[3]).ceil().min(h) as usize;
                 enc.setScissorRect(MTLScissorRect { x: x0, y: y0, width: (x1 - x0).max(1), height: (y1 - y0).max(1) });
             }
-            let (ox, oy) = on_screen(c.x as f32, c.y as f32, &suv);
+            let (ox, oy) = on_screen(cropped(c.x, c.y), &v.uv);
             // click ripple
             if let Some((rx, ry, p)) = c.ripple {
-                let (rox, roy) = on_screen(rx as f32, ry as f32, &suv);
+                let (rox, roy) = on_screen(cropped(rx, ry), &v.uv);
                 let ease = 1.0 - (1.0 - p).powi(3);
                 // Radius of the quad; the shader keeps a small rim for the soft edge.
                 let r = (14.0 + 34.0 * ease) * l.scale * z * style.cursor.size.max(0.5) * 0.8;
@@ -731,14 +868,14 @@ impl Renderer {
                 draw(&enc, &self.pipelines.ring, &q, None, None);
             }
             // The cursor scales with the content, sized relative to the recording's pixel density.
-            let content_scale = sw / sw_px as f32 * 2.0; // logical px per recorded point (assumes 2x capture)
-            let s = style.cursor.size * c.press_scale * content_scale * z;
+            let content_scale = full_w / sw_px as f32 * 2.0; // output px per recorded point (assumes 2x capture)
+            let s = style.cursor.size * c.press_scale * content_scale;
             let cw = self.cursor_size.0 * s;
             let ch = self.cursor_size.1 * s;
             // How far the pointer moved across the picture during the exposure.
             let (mx, my) = match inp.cursor_before {
                 Some((bx, by)) => {
-                    let (px, py) = on_screen(bx as f32, by as f32, &suv_before);
+                    let (px, py) = on_screen(cropped(bx, by), &v.uv_before);
                     (ox - px, oy - py)
                 }
                 None => (0.0, 0.0),
@@ -754,44 +891,28 @@ impl Renderer {
                 ..Default::default()
             };
             draw(&enc, &self.pipelines.sprite, &q, Some(&self.cursor_tex), None);
-            if split.is_some() {
+            if v.clip {
                 enc.setScissorRect(MTLScissorRect { x: 0, y: 0, width: l.width as usize, height: l.height as usize });
             }
         }
 
         // ---- camera (not affected by zoom)
-        if let (Some((_, ct)), Some(cm)) = (&cam, &cam_mip) {
+        if let (Some((cwf, chf)), Some(cm)) = (cam_px, &cam_mip) {
             let cs = &style.camera;
-            let (cwf, chf) = (ct.width() as f32, ct.height() as f32);
-            let cutout = cs.layout == CameraLayout::Cutout;
-            let ((bx, by, bw, bh), corner) = match split {
-                Some(mut r) => {
-                    // Slide out while hiding.
-                    let away = (1.0 - show) * 0.15;
-                    if r.2 < w * 0.99 && r.3 > r.2 * 0.2 && l.screen.0 != r.0 {
-                        r.0 += r.2 * if cs.flip { -away } else { away };
-                    }
-                    let c = if cs.padded { camera_corner(cs.roundness.min(0.55), r.2.min(r.3)) } else { (0.0, 2.0) };
-                    (r, c)
-                }
-                None => {
-                    let shape = (cs.crop[2] - cs.crop[0]) * cwf / ((cs.crop[3] - cs.crop[1]) * chf).max(1.0);
-                    let r = floating_camera(cs, w, h, shape, inp.camera_frame.zoom as f32).rect;
-                    (r, if cutout { (0.0, 2.0) } else { camera_corner(cs.roundness, r.2.min(r.3)) })
-                }
-            };
-            if show > 0.001 {
-                let mut uv = camera_uv(cs.crop, cwf, chf, bw / bh, inp.face);
+            for (pic, cutout) in [(v.camera, false), (v.person, true)] {
+                let Some(p) = pic.filter(|p| p.alpha > 0.001) else { continue };
+                let [bx, by, bw, bh] = p.rect;
+                let mut uv = camera_uv(cs.crop, cwf, chf, bw / bh, inp.face.filter(|_| !cutout));
                 if cs.mirror {
                     uv.swap(0, 2);
                 }
-                if cs.shadow > 0.01 && !cutout && (split.is_none() || cs.padded) {
+                if p.shadow > 0.01 {
                     let blur = 30.0 * l.scale;
                     let pad = blur * 2.0;
                     let q = Quad {
                         rect: [bx - pad, by - pad + 6.0 * l.scale, bw + 2.0 * pad, bh + 2.0 * pad],
-                        color: [0.0, 0.0, 0.0, 0.5 * cs.shadow],
-                        params: [corner.0, blur, corner.1, show],
+                        color: [0.0, 0.0, 0.0, 0.5 * p.shadow],
+                        params: [p.corner.0, blur, p.corner.1, p.alpha],
                         extra: [0.0, 0.0, bw, bh],
                         viewport,
                         ..Default::default()
@@ -799,8 +920,11 @@ impl Renderer {
                     draw(&enc, &self.pipelines.shadow, &q, None, None);
                 }
                 let person = if cutout { inp.person.map(|m| self.mask_texture(m)).transpose()? } else { None };
-                let q = Quad { rect: [bx, by, bw, bh], uv, params: [corner.0, corner.1, 0.0, show], viewport, ..Default::default() };
-                self.draw_camera(&enc, &q, &Grade::new(cs, cs.look, person.is_some()), cm, person.as_ref());
+                if cutout && person.is_none() {
+                    continue; // better nobody than the whole room
+                }
+                let q = Quad { rect: p.rect, uv, params: [p.corner.0, p.corner.1, 0.0, p.alpha], viewport, ..Default::default() };
+                self.draw_camera(&enc, &q, &Grade::new(cs, cs.look, cutout), cm, person.as_ref());
             }
         }
 

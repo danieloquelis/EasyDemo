@@ -1,6 +1,7 @@
 //! Timeline: transport controls, ruler, clip track, zoom track and playhead.
 
-use easydemo_core::timeline::ZoomTarget;
+use easydemo_core::style::SceneKind;
+use easydemo_core::timeline::{Track, ZoomTarget};
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels,
     StatefulInteractiveElement, Styled, canvas, div, prelude::*, px, relative,
@@ -9,6 +10,7 @@ use gpui::{
 use super::{Editor, TimelineDrag, fmt_time};
 use crate::icons::{Icon, icon};
 use crate::theme::*;
+use crate::widgets::tip;
 
 const TRACK_PAD: f32 = 20.0;
 
@@ -78,11 +80,7 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
                 .flex_1()
                 .flex()
                 .gap(px(8.))
-                .child(tool_button("split", Icon::Scissors, "Split").on_click(cx.listener(|this, _, _, cx| this.split_at_playhead(cx))))
-                .child(tool_button("add-zoom", Icon::ZoomIn, "Add zoom").on_click(cx.listener(|this, _, _, cx| {
-                    let s = this.source_time();
-                    this.add_zoom_at(s, cx);
-                }))),
+                .child(tool_button("split", Icon::Scissors, "Split").on_click(cx.listener(|this, _, _, cx| this.split_at_playhead(cx)))),
         )
         .child(
             div()
@@ -159,7 +157,7 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
             MouseButton::Left,
             cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                 let t = time_at(this, ev.position.x);
-                this.selected_zoom = None;
+                this.clear_selection();
                 this.selected_clip =
                     this.project.timeline.to_source(t).map(|(i, _)| this.project.timeline.clips[i].id);
                 this.seek(t, cx);
@@ -202,8 +200,8 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
                                 let t = time_at(this, ev.position.x);
+                                this.clear_selection();
                                 this.selected_clip = Some(clip_id);
-                                this.selected_zoom = None;
                                 this.begin_trim(TimelineDrag::ClipStart { id: clip_id, orig: clip_start, anchor: t });
                                 cx.notify();
                             }),
@@ -213,8 +211,8 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
                                 let t = time_at(this, ev.position.x);
+                                this.clear_selection();
                                 this.selected_clip = Some(clip_id);
-                                this.selected_zoom = None;
                                 this.begin_trim(TimelineDrag::ClipEnd { id: clip_id, orig: clip_end, anchor: t });
                                 cx.notify();
                             }),
@@ -268,87 +266,53 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
         );
     }
     for z in tl.zooms.iter() {
-        let (Some(a), Some(b)) = (tl.to_output(z.start), tl.to_output(z.end - 1e-6)) else { continue };
-        if b <= a {
-            continue;
-        }
-        let id = z.id;
-        let selected = ed.selected_zoom == Some(id);
-        let label = format!(
-            "{:.1}x {}",
-            z.level,
-            match z.target {
-                ZoomTarget::Auto => "Auto",
-                ZoomTarget::Manual { .. } => "Manual",
-            }
-        );
-        let zstart = z.start;
-        zooms = zooms.child(
-            div()
-                .id(("zoom", id as usize))
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(relative((a / dur) as f32))
-                .w(relative(((b - a) / dur) as f32))
-                .p(px(1.5))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        let t = time_at(this, ev.position.x);
-                        let s = this.project.timeline.to_source(t).map(|(_, s)| s).unwrap_or(t);
-                        this.selected_zoom = Some(id);
-                        this.selected_clip = None;
-                        this.drag = Some(TimelineDrag::ZoomMove { id, grab: s - zstart });
-                        cx.notify();
-                    }),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .size_full()
-                        .rounded(px(8.))
-                        .bg(if selected { c(PURPLE) } else { ca(PURPLE, 0.75) })
-                        .border_1()
-                        .border_color(if selected { white(0.9) } else { ca(PURPLE_SOFT, 0.5) })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(5.))
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(icon(Icon::ZoomIn).size(px(12.)).text_color(white(0.95)))
-                                .child(label),
-                        )
-                        .child(edge_handle(("zs", id as usize), true).on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.selected_zoom = Some(id);
-                        this.selected_clip = None;
-                                this.drag = Some(TimelineDrag::ZoomStart { id });
-                                cx.notify();
-                            }),
-                        ))
-                        .child(edge_handle(("ze", id as usize), false).on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.selected_zoom = Some(id);
-                        this.selected_clip = None;
-                                this.drag = Some(TimelineDrag::ZoomEnd { id });
-                                cx.notify();
-                            }),
-                        )),
-                ),
-        );
+        let target = if matches!(z.target, ZoomTarget::Auto) { "Auto" } else { "Manual" };
+        let label = format!("{:.1}x {target}", z.level);
+        zooms = zooms.children(block(ed, Track::Zoom, z.id, z.start, z.end, dur, Icon::ZoomIn, label, PURPLE, PURPLE_SOFT, cx));
     }
+
+    // ---- camera layout track
+    let layouts = ed.project.recording.has_camera.then(|| {
+        let mut row = div()
+            .id("layout-track")
+            .relative()
+            .h(px(36.))
+            .rounded(px(10.))
+            .bg(white(0.03))
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    let t = time_at(this, ev.position.x);
+                    let s = this.project.timeline.to_source(t).map(|(_, s)| s).unwrap_or(t);
+                    // Something visibly different from the default.
+                    let scene = match this.project.style.camera.default_scene() {
+                        SceneKind::Split => SceneKind::Overlay,
+                        _ => SceneKind::Split,
+                    };
+                    this.add_layout_at(s, scene, cx);
+                }),
+            );
+        if tl.layouts.is_empty() {
+            row = row.child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.))
+                    .text_color(c(TEXT_FAINT))
+                    .child("Click to change the camera layout for a part"),
+            );
+        }
+        for b in &tl.layouts {
+            let label = b.scene.label().to_string();
+            row = row.children(block(ed, Track::Layout, b.id, b.start, b.end, dur, scene_icon(b.scene), label, 0x1f8f7a, 0x7fe0cc, cx));
+        }
+        row
+    });
+    let height = if layouts.is_some() { 256. } else { 214. };
 
     // ---- playhead overlay
     let frac = (playhead / dur).clamp(0.0, 1.0) as f32;
@@ -371,11 +335,12 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
         .child(ruler)
         .child(clips)
         .child(zooms)
+        .children(layouts)
         .child(playhead_el);
 
     div()
         .flex_none()
-        .h(px(214.))
+        .h(px(height))
         .flex()
         .flex_col()
         .bg(c(PANEL_BG))
@@ -383,6 +348,159 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
         .border_color(c(PANEL_BORDER))
         .child(controls)
         .child(div().px(px(TRACK_PAD)).pb(px(14.)).child(tracks))
+}
+
+pub fn scene_icon(k: SceneKind) -> Icon {
+    match k {
+        SceneKind::Overlay => Icon::CameraLayout,
+        SceneKind::Split => Icon::SplitView,
+        SceneKind::Cutout => Icon::PersonCut,
+        SceneKind::Camera => Icon::PersonFull,
+        SceneKind::Screen => Icon::PersonOff,
+    }
+}
+
+/// Floating bar on the left: adds zooms and camera layouts at the playhead.
+pub fn toolbar(ed: &Editor, cx: &mut Context<Editor>) -> impl IntoElement + use<> {
+    let button = |id: &'static str, i: Icon, text: &'static str| {
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(36.))
+            .rounded(px(9.))
+            .cursor_pointer()
+            .hover(|s| s.bg(white(0.1)))
+            .child(icon(i).size(px(18.)).text_color(white(0.88)))
+            .tooltip(tip(text))
+    };
+    let zoom = |manual: bool| {
+        cx.listener(move |this: &mut Editor, _: &gpui::ClickEvent, _, cx| {
+            let s = this.source_time();
+            this.add_zoom_at(s, cx);
+            if let (true, Some(id)) = (manual, this.selected_zoom) {
+                this.edit("add-zoom", cx, |p| {
+                    if let Some(z) = p.timeline.zooms.iter_mut().find(|z| z.id == id) {
+                        z.target = ZoomTarget::Manual { x: 0.5, y: 0.5 };
+                    }
+                });
+            }
+        })
+    };
+    let mut bar = div()
+        .p(px(5.))
+        .rounded(px(13.))
+        .bg(c(PANEL_BG))
+        .border_1()
+        .border_color(c(PANEL_BORDER))
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(button("tool-zoom", Icon::ZoomIn, "Add a zoom that follows the pointer").on_click(zoom(false)))
+        .child(button("tool-zoom-manual", Icon::Target, "Add a zoom to a fixed spot").on_click(zoom(true)));
+    if ed.project.recording.has_camera {
+        bar = bar.child(div().h(px(1.)).mx(px(6.)).my(px(3.)).bg(white(0.1)));
+        for (n, scene) in SceneKind::ALL.into_iter().enumerate() {
+            let text = [
+                "Camera overlay from here",
+                "Split screen from here",
+                "Camera cutout from here",
+                "Camera only from here",
+                "No camera from here",
+            ][n];
+            let id = ["tool-overlay", "tool-split", "tool-cutout", "tool-camera", "tool-screen"][n];
+            bar = bar.child(button(id, scene_icon(scene), text).on_click(cx.listener(move |this, _, _, cx| {
+                let s = this.source_time();
+                this.add_layout_at(s, scene, cx);
+            })));
+        }
+    }
+    div().flex_none().pl(px(12.)).flex().items_center().child(bar)
+}
+
+/// A draggable block on the zoom or layout track.
+#[allow(clippy::too_many_arguments)]
+fn block(
+    ed: &Editor,
+    track: Track,
+    id: u64,
+    start: f64,
+    end: f64,
+    dur: f64,
+    i: Icon,
+    label: String,
+    color: u32,
+    border: u32,
+    cx: &mut Context<Editor>,
+) -> Option<gpui::Stateful<gpui::Div>> {
+    let tl = &ed.project.timeline;
+    let (a, b) = (tl.to_output(start)?, tl.to_output(end - 1e-6)?);
+    if b <= a {
+        return None;
+    }
+    let selected = match track {
+        Track::Zoom => ed.selected_zoom == Some(id),
+        Track::Layout => ed.selected_layout == Some(id),
+    };
+    let name = ["zoom", "layout"][(track == Track::Layout) as usize];
+    let edge = |left: bool, cx: &mut Context<Editor>| {
+        edge_handle((if left { "bs" } else { "be" }, id as usize), left).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.select_block(track, id);
+                this.drag = Some(if left { TimelineDrag::BlockStart { track, id } } else { TimelineDrag::BlockEnd { track, id } });
+                cx.notify();
+            }),
+        )
+    };
+    Some(
+        div()
+            .id((name, id as usize))
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(relative((a / dur) as f32))
+            .w(relative(((b - a) / dur) as f32))
+            .p(px(1.5))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let t = time_at(this, ev.position.x);
+                    let s = this.project.timeline.to_source(t).map(|(_, s)| s).unwrap_or(t);
+                    this.select_block(track, id);
+                    this.drag = Some(TimelineDrag::BlockMove { track, id, grab: s - start });
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .rounded(px(8.))
+                    .bg(if selected { c(color) } else { ca(color, 0.75) })
+                    .border_1()
+                    .border_color(if selected { white(0.9) } else { ca(border, 0.5) })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(icon(i).size(px(13.)).text_color(white(0.95)))
+                            .child(label),
+                    )
+                    .child(edge(true, cx))
+                    .child(edge(false, cx)),
+            ),
+    )
 }
 
 fn edge_handle(id: (&'static str, usize), left: bool) -> gpui::Stateful<gpui::Div> {

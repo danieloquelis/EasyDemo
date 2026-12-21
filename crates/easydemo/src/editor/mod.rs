@@ -11,8 +11,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use easydemo_core::project::Project;
-use easydemo_core::style::{AspectRatio, EditStyle};
-use easydemo_core::timeline::Timeline;
+use easydemo_core::style::{AspectRatio, EditStyle, SceneKind};
+use easydemo_core::timeline::{SCENE_SECONDS, Timeline, Track};
 use easydemo_engine::composer::Composer;
 use easydemo_engine::render::create_yuv_pixel_buffer;
 use gpui::{
@@ -25,7 +25,7 @@ use objc2_core_video::CVPixelBuffer;
 
 use crate::icons::{Icon, icon};
 use crate::theme::*;
-use crate::widgets::Handler;
+use crate::widgets::{Handler, tip};
 
 pub use export_sheet::ExportState;
 
@@ -75,10 +75,16 @@ pub fn debug_action(cmd: &str, cx: &mut App) {
                 this.edit("wallpaper", cx, |p| p.style.background = easydemo_core::style::Background::Wallpaper { index: i })
             }
             "aspect" => this.edit("aspect", cx, |p| p.style.aspect = AspectRatio::Vertical9x16),
+            "layout" => {
+                let k = SceneKind::ALL[arg.parse::<usize>().unwrap_or(0).min(4)];
+                let s = this.source_time();
+                this.add_layout_at(s, k, cx)
+            }
+            "crop-open" => this.camera_ui.screen_crop = true,
             "split" => this.split_at_playhead(cx),
             "select-clip" => {
                 let i: usize = arg.parse().unwrap_or(0);
-                this.selected_zoom = None;
+                this.clear_selection();
                 this.selected_clip = this.project.timeline.clips.get(i).map(|c| c.id);
             }
             "speed" => {
@@ -133,15 +139,16 @@ impl Quality {
 pub enum Menu {
     Aspect,
     Quality,
+    Presets,
 }
 
 /// An in-progress drag on the timeline.
 #[derive(Clone, Copy, Debug)]
 pub enum TimelineDrag {
     Playhead,
-    ZoomMove { id: u64, grab: f64 },
-    ZoomStart { id: u64 },
-    ZoomEnd { id: u64 },
+    BlockMove { track: Track, id: u64, grab: f64 },
+    BlockStart { track: Track, id: u64 },
+    BlockEnd { track: Track, id: u64 },
     ClipStart { id: u64, orig: f64, anchor: f64 },
     ClipEnd { id: u64, orig: f64, anchor: f64 },
 }
@@ -165,6 +172,8 @@ pub struct Editor {
     pub tab: Tab,
     pub selected_zoom: Option<u64>,
     pub selected_clip: Option<u64>,
+    pub selected_layout: Option<u64>,
+    presets: Vec<crate::presets::Preset>,
     pub quality: Quality,
     pub export: ExportState,
     pub drag: Option<TimelineDrag>,
@@ -261,6 +270,8 @@ impl Editor {
             tab: Tab::Background,
             selected_zoom: None,
             selected_clip: None,
+            selected_layout: None,
+            presets: crate::presets::load(),
             quality: Quality::High,
             export,
             drag: None,
@@ -318,6 +329,7 @@ impl Editor {
         self.last_edit = Some((now, key));
         f(&mut self.project);
         self.project.timeline.normalize_zooms();
+        self.project.timeline.normalize_layouts();
         self.after_change(cx);
     }
 
@@ -337,6 +349,11 @@ impl Editor {
         if let Some(id) = self.selected_clip {
             if !self.project.timeline.clips.iter().any(|c| c.id == id) {
                 self.selected_clip = None;
+            }
+        }
+        if let Some(id) = self.selected_layout {
+            if !self.project.timeline.layouts.iter().any(|b| b.id == id) {
+                self.selected_layout = None;
             }
         }
         self.playhead = self.playhead.min(self.duration());
@@ -502,14 +519,51 @@ impl Editor {
         self.edit("add-zoom", cx, |p| {
             new_id = p.timeline.add_zoom(start, end, easydemo_core::timeline::DEFAULT_ZOOM, easydemo_core::timeline::ZoomTarget::Auto);
         });
-        self.selected_zoom = Some(new_id);
+        self.select_block(Track::Zoom, new_id);
+        cx.notify();
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected_zoom = None;
         self.selected_clip = None;
+        self.selected_layout = None;
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.selected_zoom.is_some() || self.selected_clip.is_some() || self.selected_layout.is_some()
+    }
+
+    pub fn select_block(&mut self, track: Track, id: u64) {
+        self.clear_selection();
+        match track {
+            Track::Zoom => self.selected_zoom = Some(id),
+            Track::Layout => self.selected_layout = Some(id),
+        }
+    }
+
+    /// Show another layout from the playhead on, or change the block under it.
+    pub fn add_layout_at(&mut self, s: f64, scene: SceneKind, cx: &mut Context<Self>) {
+        let mut id = None;
+        self.edit("add-layout", cx, |p| id = p.timeline.add_layout(s, 3.0, scene));
+        if let Some(id) = id {
+            self.select_block(Track::Layout, id);
+            // Show the new layout, not the first moment of moving to it.
+            let block = self.project.timeline.layouts.iter().find(|b| b.id == id).copied();
+            if let Some(b) = block.filter(|b| s < b.start + SCENE_SECONDS) {
+                let to = (b.start + SCENE_SECONDS + 0.02).min(b.end - 0.02);
+                if let Some(t) = self.project.timeline.to_output(to) {
+                    self.seek(t, cx);
+                }
+            }
+        }
         cx.notify();
     }
 
     pub fn delete_selected(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.selected_zoom.take() {
             self.edit("delete-zoom", cx, |p| p.timeline.remove_zoom(id));
+        } else if let Some(id) = self.selected_layout.take() {
+            self.edit("delete-layout", cx, |p| p.timeline.layouts.retain(|b| b.id != id));
         } else if let Some(id) = self.selected_clip {
             if self.project.timeline.clips.len() > 1 {
                 self.selected_clip = None;
@@ -539,11 +593,12 @@ impl Editor {
             "left" => self.seek(self.playhead - if k.modifiers.shift { 1.0 } else { 1.0 / 30.0 }, cx),
             "right" => self.seek(self.playhead + if k.modifiers.shift { 1.0 } else { 1.0 / 30.0 }, cx),
             "escape" => {
-                if self.export.open && !self.export.running() {
+                if self.camera_ui.screen_crop {
+                    self.camera_ui.screen_crop = false;
+                } else if self.export.open && !self.export.running() {
                     self.export.open = false;
                 } else {
-                    self.selected_zoom = None;
-                    self.selected_clip = None;
+                    self.clear_selection();
                 }
             }
             "w" if cmd => window.remove_window(),
@@ -575,22 +630,29 @@ impl Editor {
         let s = tl.to_source(t).map(|(_, s)| s).unwrap_or(t);
         match drag {
             TimelineDrag::Playhead => self.seek(t, cx),
-            TimelineDrag::ZoomMove { id, grab } => {
+            TimelineDrag::BlockMove { track, id, grab } => {
                 let src_dur = tl.source_duration;
-                self.edit("zoom-drag", cx, |p| {
-                    if let Some(z) = p.timeline.zooms.iter_mut().find(|z| z.id == id) {
-                        let len = z.end - z.start;
-                        let start = (s - grab).clamp(0.0, (src_dur - len).max(0.0));
-                        z.start = start;
-                        z.end = start + len;
+                self.edit("block-drag", cx, |p| {
+                    if let Some((start, end)) = p.timeline.block_mut(track, id) {
+                        let len = *end - *start;
+                        *start = (s - grab).clamp(0.0, (src_dur - len).max(0.0));
+                        *end = *start + len;
                     }
                 });
             }
-            TimelineDrag::ZoomStart { id } => self.edit("zoom-drag", cx, |p| {
-                if let Some(z) = p.timeline.zooms.iter_mut().find(|z| z.id == id) {
-                    z.start = s.min(z.end - 0.4).max(0.0);
+            TimelineDrag::BlockStart { track, id } => self.edit("block-drag", cx, |p| {
+                if let Some((start, end)) = p.timeline.block_mut(track, id) {
+                    *start = s.min(*end - 0.4).max(0.0);
                 }
             }),
+            TimelineDrag::BlockEnd { track, id } => {
+                let src_dur = tl.source_duration;
+                self.edit("block-drag", cx, |p| {
+                    if let Some((start, end)) = p.timeline.block_mut(track, id) {
+                        *end = s.max(*start + 0.4).min(src_dur);
+                    }
+                })
+            }
             TimelineDrag::ClipStart { id, orig, anchor } | TimelineDrag::ClipEnd { id, orig, anchor } => {
                 let is_start = matches!(drag, TimelineDrag::ClipStart { .. });
                 let clips = tl.clips.clone();
@@ -608,14 +670,6 @@ impl Editor {
                         cl.end = v.clamp(cl.start + 0.3, hi);
                     }
                 });
-            }
-            TimelineDrag::ZoomEnd { id } => {
-                let src_dur = tl.source_duration;
-                self.edit("zoom-drag", cx, |p| {
-                    if let Some(z) = p.timeline.zooms.iter_mut().find(|z| z.id == id) {
-                        z.end = s.max(z.start + 0.4).min(src_dur);
-                    }
-                })
             }
         }
     }
@@ -648,7 +702,15 @@ impl Editor {
             .child(
                 top_icon("redo", Icon::Redo, can_redo).on_click(cx.listener(|this, _, _, cx| this.redo(cx))),
             )
-            .child(div().w(px(10.)))
+            .child(self.render_presets(cx))
+            .child(
+                top_icon("folder", Icon::Folder, true).tooltip(tip("Show in Finder")).on_click(cx.listener(|this, _, _, cx| {
+                    this.save_now();
+                    crate::platform::reveal_in_finder(&this.dir);
+                    cx.notify();
+                })),
+            )
+            .child(div().w(px(6.)))
             .child(
                 div()
                     .id("new-recording")
@@ -688,6 +750,92 @@ impl Editor {
                         cx.notify();
                     })),
             )
+    }
+
+    fn render_presets(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let open = self.menu == Some(Menu::Presets);
+        let rows: Vec<_> = self
+            .presets
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                div()
+                    .id(("preset", i))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(30.))
+                    .pl(px(10.))
+                    .pr(px(4.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .text_size(px(13.))
+                    .hover(|s| s.bg(c(PURPLE)))
+                    .child(p.name.clone())
+                    .child(
+                        div()
+                            .id(("preset-x", i))
+                            .p(px(5.))
+                            .rounded(px(6.))
+                            .hover(|s| s.bg(white(0.2)))
+                            .child(icon(Icon::Trash).size(px(13.)).text_color(white(0.7)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if i < this.presets.len() {
+                                    this.presets.remove(i);
+                                    this.save_presets();
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        if let Some(p) = this.presets.get(i).cloned() {
+                            this.edit("preset", cx, |pr| crate::presets::apply(&p, &mut pr.style));
+                            this.load_faces(cx);
+                        }
+                    }))
+            })
+            .collect();
+        let empty = rows.is_empty();
+        div()
+            .relative()
+            .child(menu_button("menu-presets", Icon::Wand, "Presets", "").on_click(cx.listener(|this, _, _, cx| {
+                this.menu = Some(Menu::Presets);
+                cx.notify();
+            })))
+            .when(open, |d| {
+                d.child(gpui::deferred(
+                    menu_list(true)
+                        .w(px(220.))
+                        .when(empty, |d| {
+                            d.child(
+                                div()
+                                    .px(px(10.))
+                                    .py(px(8.))
+                                    .text_size(px(12.))
+                                    .text_color(c(TEXT_DIM))
+                                    .child("Save how this video looks, then use it on other recordings."),
+                            )
+                        })
+                        .children(rows)
+                        .child(div().h(px(1.)).my(px(5.)).bg(white(0.1)))
+                        .child(menu_item("Save current look", false).on_click(cx.listener(|this, _, _, cx| {
+                            this.menu = None;
+                            let name = crate::presets::next_name(&this.presets);
+                            this.presets.push(crate::presets::Preset { name, style: this.project.style.clone() });
+                            this.save_presets();
+                            cx.notify();
+                        })))
+                        .on_mouse_down_out(cx.listener(Self::close_menu)),
+                ))
+            })
+    }
+
+    fn save_presets(&self) {
+        if let Err(e) = crate::presets::save(&self.presets) {
+            log::error!("saving presets: {e:#}");
+        }
     }
 
     fn close_menu(&mut self, _: &gpui::MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -741,6 +889,7 @@ impl Editor {
             }))
         });
         let open = self.menu;
+        let cropped = self.project.style.screen_crop != [0.0, 0.0, 1.0, 1.0];
         div()
             .flex_1()
             .min_h(px(200.))
@@ -758,13 +907,34 @@ impl Editor {
                     .child(
                         div()
                             .relative()
+                            .flex()
+                            .gap(px(4.))
                             .child(menu_button("menu-aspect", Icon::Layout, "Frame", aspect.label()).on_click(cx.listener(|this, _, _, cx| {
                                 this.menu = Some(Menu::Aspect);
                                 cx.notify();
                             })))
                             .when(open == Some(Menu::Aspect), |d| {
                                 d.child(gpui::deferred(menu_list(false).children(aspect_items).on_mouse_down_out(cx.listener(Self::close_menu))))
-                            }),
+                            })
+                            .child(
+                                div()
+                                    .id("screen-crop")
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(7.))
+                                    .h(px(32.))
+                                    .px(px(10.))
+                                    .rounded(px(8.))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(white(0.07)))
+                                    .child(icon(Icon::Crop).size(px(16.)).text_color(c(if cropped { PURPLE_SOFT } else { TEXT })))
+                                    .child(div().text_size(px(13.)).child("Crop"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.pause();
+                                        this.camera_ui.screen_crop = true;
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .child(
                         div()
@@ -870,6 +1040,8 @@ impl Render for Editor {
         let rail = inspector::rail(self, cx);
         let inspector = inspector::render(self, cx);
         let timeline = timeline_view::render(self, cx);
+        let toolbar = timeline_view::toolbar(self, cx);
+        let crop_sheet = camera_ui::screen_crop_sheet(self, cx);
         let sheet = export_sheet::render(self, cx);
         let _ = tl_bounds;
         div()
@@ -900,11 +1072,13 @@ impl Render for Editor {
                     .flex_1()
                     .min_h(px(200.))
                     .flex()
+                    .child(toolbar)
                     .child(preview)
                     .child(rail)
                     .child(inspector),
             )
             .child(timeline)
+            .children(crop_sheet)
             .children(sheet)
             .child(canvas(|_, _, _| (), |_, _, _, _| ()).absolute().size_0())
     }

@@ -4,6 +4,7 @@ mod editor;
 mod icons;
 mod library;
 mod platform;
+mod presets;
 mod recorder_ui;
 mod settings;
 mod state;

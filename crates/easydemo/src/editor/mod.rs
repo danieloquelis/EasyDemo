@@ -65,6 +65,17 @@ pub fn debug_action(cmd: &str, cx: &mut App) {
             }
             "aspect" => this.edit("aspect", cx, |p| p.style.aspect = AspectRatio::Vertical9x16),
             "split" => this.split_at_playhead(cx),
+            "select-clip" => {
+                let i: usize = arg.parse().unwrap_or(0);
+                this.selected_zoom = None;
+                this.selected_clip = this.project.timeline.clips.get(i).map(|c| c.id);
+            }
+            "speed" => {
+                if let Some(id) = this.selected_clip {
+                    this.set_clip_speed(id, arg.parse().unwrap_or(1.0), cx)
+                }
+            }
+            "delete" => this.delete_selected(cx),
             "undo" => this.undo(cx),
             "export-open" => this.export.open = true,
             "export" => {
@@ -109,6 +120,8 @@ pub enum TimelineDrag {
     ZoomMove { id: u64, grab: f64 },
     ZoomStart { id: u64 },
     ZoomEnd { id: u64 },
+    ClipStart { id: u64, orig: f64, anchor: f64 },
+    ClipEnd { id: u64, orig: f64, anchor: f64 },
 }
 
 pub struct Editor {
@@ -129,6 +142,7 @@ pub struct Editor {
     current: usize,
     pub tab: Tab,
     pub selected_zoom: Option<u64>,
+    pub selected_clip: Option<u64>,
     pub quality: Quality,
     pub export: ExportState,
     pub drag: Option<TimelineDrag>,
@@ -136,6 +150,7 @@ pub struct Editor {
     pub manual_dot_bounds: Rc<Cell<Bounds<Pixels>>>,
     focus: FocusHandle,
     focused_once: bool,
+    audio: easydemo_engine::preview_audio::PreviewAudio,
 }
 
 pub fn open_editor(dir: PathBuf, cx: &mut App) {
@@ -188,6 +203,7 @@ impl Editor {
                 (None, Some(format!("Couldn't open recording: {e}")))
             }
         };
+        let audio_dir = dir.clone();
         Self {
             dir,
             project,
@@ -205,6 +221,7 @@ impl Editor {
             current: 0,
             tab: Tab::Background,
             selected_zoom: None,
+            selected_clip: None,
             quality: Quality::Standard,
             export: ExportState::default(),
             drag: None,
@@ -212,6 +229,7 @@ impl Editor {
             manual_dot_bounds: Rc::new(Cell::new(Bounds::default())),
             focus: cx.focus_handle(),
             focused_once: false,
+            audio: easydemo_engine::preview_audio::PreviewAudio::new(&audio_dir),
         }
     }
 
@@ -248,12 +266,21 @@ impl Editor {
     }
 
     fn after_change(&mut self, cx: &mut Context<Self>) {
+        if self.playing.is_some() && self.drag.is_none() {
+            self.playing = None;
+            self.audio.stop();
+        }
         if let Some(c) = self.composer.as_mut() {
             c.set_project(self.project.clone());
         }
         if let Some(id) = self.selected_zoom {
             if !self.project.timeline.zooms.iter().any(|z| z.id == id) {
                 self.selected_zoom = None;
+            }
+        }
+        if let Some(id) = self.selected_clip {
+            if !self.project.timeline.clips.iter().any(|c| c.id == id) {
+                self.selected_clip = None;
             }
         }
         self.playhead = self.playhead.min(self.duration());
@@ -299,6 +326,7 @@ impl Editor {
         self.playhead = t.clamp(0.0, self.duration());
         if let Some((_, _)) = self.playing {
             self.playing = Some((Instant::now(), self.playhead));
+            self.audio.play_from(self.playhead);
         }
         self.frame_dirty = true;
         cx.notify();
@@ -307,12 +335,17 @@ impl Editor {
     pub fn toggle_play(&mut self, cx: &mut Context<Self>) {
         if self.playing.is_some() {
             self.playing = None;
+            self.audio.stop();
             cx.notify();
             return;
         }
         if self.playhead >= self.duration() - 0.02 {
             self.playhead = 0.0;
         }
+        if let Err(e) = self.audio.sync(&self.project) {
+            log::warn!("preview audio: {e:#}");
+        }
+        self.audio.play_from(self.playhead);
         self.playing = Some((Instant::now(), self.playhead));
         cx.spawn(async move |this, cx| {
             loop {
@@ -325,6 +358,7 @@ impl Editor {
                         if t >= dur {
                             this.playhead = dur;
                             this.playing = None;
+                            this.audio.stop();
                         } else {
                             this.playhead = t;
                         }
@@ -340,6 +374,11 @@ impl Editor {
         })
         .detach();
         cx.notify();
+    }
+
+    pub fn pause(&mut self) {
+        self.playing = None;
+        self.audio.stop();
     }
 
     pub fn is_playing(&self) -> bool {
@@ -404,13 +443,27 @@ impl Editor {
             new_id = p.timeline.add_zoom(start, end, easydemo_core::timeline::DEFAULT_ZOOM, easydemo_core::timeline::ZoomTarget::Auto);
         });
         self.selected_zoom = Some(new_id);
+        self.selected_clip = None;
         cx.notify();
     }
 
     pub fn delete_selected(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.selected_zoom.take() {
             self.edit("delete-zoom", cx, |p| p.timeline.remove_zoom(id));
+        } else if let Some(id) = self.selected_clip {
+            if self.project.timeline.clips.len() > 1 {
+                self.selected_clip = None;
+                self.edit("delete-clip", cx, |p| p.timeline.remove_clip(id));
+            }
         }
+    }
+
+    pub fn set_clip_speed(&mut self, id: u64, speed: f64, cx: &mut Context<Self>) {
+        self.edit("clip-speed", cx, |p| {
+            if let Some(c) = p.timeline.clips.iter_mut().find(|c| c.id == id) {
+                c.speed = speed.clamp(0.25, 8.0);
+            }
+        });
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -430,6 +483,7 @@ impl Editor {
                     self.export.open = false;
                 } else {
                     self.selected_zoom = None;
+                    self.selected_clip = None;
                 }
             }
             "w" if cmd => window.remove_window(),
@@ -471,6 +525,24 @@ impl Editor {
                     z.start = s.min(z.end - 0.4).max(0.0);
                 }
             }),
+            TimelineDrag::ClipStart { id, orig, anchor } | TimelineDrag::ClipEnd { id, orig, anchor } => {
+                let is_start = matches!(drag, TimelineDrag::ClipStart { .. });
+                let clips = tl.clips.clone();
+                let src_dur = tl.source_duration;
+                let Some(i) = clips.iter().position(|c| c.id == id) else { return };
+                let c = clips[i];
+                let v = orig + (t - anchor) * c.speed;
+                self.edit("clip-trim", cx, |p| {
+                    let cl = &mut p.timeline.clips[i];
+                    if is_start {
+                        let lo = if i > 0 && clips[i - 1].end <= c.start { clips[i - 1].end } else { 0.0 };
+                        cl.start = v.clamp(lo, cl.end - 0.3);
+                    } else {
+                        let hi = clips.get(i + 1).filter(|n| n.start >= c.end).map(|n| n.start).unwrap_or(src_dur);
+                        cl.end = v.clamp(cl.start + 0.3, hi);
+                    }
+                });
+            }
             TimelineDrag::ZoomEnd { id } => {
                 let src_dur = tl.source_duration;
                 self.edit("zoom-drag", cx, |p| {
@@ -527,7 +599,7 @@ impl Editor {
                     .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child("Export"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.export.open = true;
-                        this.playing = None;
+                        this.pause();
                         cx.notify();
                     })),
             )

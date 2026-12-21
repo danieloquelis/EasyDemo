@@ -168,3 +168,26 @@ pub fn hide_window_buttons(window: &gpui::Window) {
         }
     }
 }
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
+}
+
+/// Whether this process may capture the screen (no prompt).
+pub fn screen_access_granted() -> bool {
+    unsafe { CGPreflightScreenCaptureAccess() }
+}
+
+/// Ask macOS for screen capture access (shows the system prompt the first time).
+pub fn request_screen_access() -> bool {
+    unsafe { CGRequestScreenCaptureAccess() }
+}
+
+/// Open System Settings at the Camera privacy pane.
+pub fn open_camera_settings() {
+    let _ = std::process::Command::new("open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Camera")
+        .spawn();
+}

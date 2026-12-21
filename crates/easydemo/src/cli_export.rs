@@ -56,7 +56,7 @@ pub fn frame(args: &[String]) -> anyhow::Result<()> {
 pub fn synth(args: &[String]) -> anyhow::Result<()> {
     let dir = PathBuf::from(args.first().context("usage: synth DIR [--seconds N] [--audio]")?);
     let secs: f64 = flag(args, "--seconds").unwrap_or("8").parse()?;
-    let p = easydemo_engine::synth::make_synthetic_project(&dir, secs, has(args, "--audio"))?;
+    let p = easydemo_engine::synth::make_synthetic_project_with(&dir, secs, has(args, "--audio"), has(args, "--camera"))?;
     eprintln!("synthetic project at {} ({} zooms)", dir.display(), p.timeline.zooms.len());
     Ok(())
 }

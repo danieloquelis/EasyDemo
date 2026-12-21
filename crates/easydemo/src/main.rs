@@ -40,7 +40,12 @@ fn run_app() {
                 let first = s.split(';').next().unwrap_or(s);
                 editor::open_editor(first.trim_start_matches("editor:").into(), cx)
             }
-            _ => recorder_ui::open_bar(cx),
+            _ => {
+                recorder_ui::open_bar(cx);
+                if scene.is_none() {
+                    recorder_ui::check_screen_permission(cx);
+                }
+            }
         }
         cx.activate(true);
         if let Some(scene) = scene {
@@ -108,6 +113,7 @@ fn apply_step(scene: String, delay_ms: u64, cx: &mut App) {
                         });
                     }
                     p if p.starts_with("ed.") => editor::debug_action(&p[3..], cx),
+                    "notice" => recorder_ui::debug_notice(cx),
                     "hud" => recorder_ui::debug_open_hud(cx),
                     _ => {}
                 }

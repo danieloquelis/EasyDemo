@@ -159,6 +159,8 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
             cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                 let t = time_at(this, ev.position.x);
                 this.selected_zoom = None;
+                this.selected_clip =
+                    this.project.timeline.to_source(t).map(|(i, _)| this.project.timeline.clips[i].id);
                 this.seek(t, cx);
                 this.drag = Some(TimelineDrag::Playhead);
             }),
@@ -166,11 +168,12 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
     for (i, clip) in tl.clips.iter().enumerate() {
         let start = tl.clip_output_start(i);
         let len = clip.output_len();
-        let label = if (clip.speed - 1.0).abs() > 1e-3 {
-            format!("{:.0}s  {:.2}x", len, clip.speed)
-        } else {
-            format!("{:.0}s  1x", len)
-        };
+        let clip_id = clip.id;
+        let (clip_start, clip_end) = (clip.start, clip.end);
+        let clip_selected = ed.selected_clip == Some(clip_id);
+        let speed = format!("{:.2}", clip.speed);
+        let speed = speed.trim_end_matches('0').trim_end_matches('.');
+        let label = format!("{:.0}s  {}x", len, speed);
         clips = clips.child(
             div()
                 .absolute()
@@ -181,11 +184,34 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
                 .p(px(1.5))
                 .child(
                     div()
+                        .relative()
                         .size_full()
                         .rounded(px(9.))
                         .bg(ca(CLIP_YELLOW, 0.9))
                         .border_1()
-                        .border_color(ca(0xffd27a, 0.6))
+                        .border_color(if clip_selected { white(0.95) } else { ca(0xffd27a, 0.6) })
+                        .child(edge_handle(("cs", clip_id as usize), true).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                let t = time_at(this, ev.position.x);
+                                this.selected_clip = Some(clip_id);
+                                this.selected_zoom = None;
+                                this.drag = Some(TimelineDrag::ClipStart { id: clip_id, orig: clip_start, anchor: t });
+                                cx.notify();
+                            }),
+                        ))
+                        .child(edge_handle(("ce", clip_id as usize), false).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                let t = time_at(this, ev.position.x);
+                                this.selected_clip = Some(clip_id);
+                                this.selected_zoom = None;
+                                this.drag = Some(TimelineDrag::ClipEnd { id: clip_id, orig: clip_end, anchor: t });
+                                cx.notify();
+                            }),
+                        ))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -266,6 +292,7 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
                         let t = time_at(this, ev.position.x);
                         let s = this.project.timeline.to_source(t).map(|(_, s)| s).unwrap_or(t);
                         this.selected_zoom = Some(id);
+                        this.selected_clip = None;
                         this.drag = Some(TimelineDrag::ZoomMove { id, grab: s - zstart });
                         cx.notify();
                     }),
@@ -297,6 +324,7 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
                             cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
                                 this.selected_zoom = Some(id);
+                        this.selected_clip = None;
                                 this.drag = Some(TimelineDrag::ZoomStart { id });
                                 cx.notify();
                             }),
@@ -306,6 +334,7 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
                             cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
                                 this.selected_zoom = Some(id);
+                        this.selected_clip = None;
                                 this.drag = Some(TimelineDrag::ZoomEnd { id });
                                 cx.notify();
                             }),

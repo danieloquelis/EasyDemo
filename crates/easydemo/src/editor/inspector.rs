@@ -106,6 +106,8 @@ fn toggle_line(id: &str, label: &str, on: bool, cb: crate::widgets::Handler<bool
 pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + use<> {
     let body: AnyElement = if ed.selected_zoom.is_some() {
         zoom_panel(ed, cx)
+    } else if ed.selected_clip.is_some() {
+        clip_panel(ed, cx)
     } else {
         match ed.tab {
             Tab::Background => background_panel(ed, cx),
@@ -115,7 +117,7 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
         }
     };
     let tab = ed.tab;
-    let zoom_open = ed.selected_zoom.is_some();
+    let zoom_open = ed.selected_zoom.is_some() || ed.selected_clip.is_some();
     div()
         .w(px(340.))
         .flex_none()
@@ -593,6 +595,100 @@ fn audio_panel(ed: &mut Editor, cx: &mut Context<Editor>) -> AnyElement {
         ));
     }
     col.into_any_element()
+}
+
+const SPEEDS: [f64; 7] = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0];
+
+fn panel_header(i: Icon, title: &str, cx: &mut Context<Editor>) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(icon(i).size(px(17.)).text_color(c(PURPLE_SOFT)))
+                .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title.to_string())),
+        )
+        .child(
+            div()
+                .id("panel-done")
+                .px(px(12.))
+                .py(px(5.))
+                .rounded(px(7.))
+                .bg(c(CONTROL_BG))
+                .hover(|s| s.bg(c(CONTROL_HOVER)))
+                .cursor_pointer()
+                .text_size(px(12.5))
+                .child("Done")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.selected_zoom = None;
+                    this.selected_clip = None;
+                    cx.notify();
+                })),
+        )
+}
+
+fn clip_panel(ed: &mut Editor, cx: &mut Context<Editor>) -> AnyElement {
+    let Some(id) = ed.selected_clip else { return div().into_any_element() };
+    let tl = &ed.project.timeline;
+    let Some(clip) = tl.clips.iter().find(|c| c.id == id).copied() else { return div().into_any_element() };
+    let can_delete = tl.clips.len() > 1;
+    let speed_idx = SPEEDS.iter().position(|s| (s - clip.speed).abs() < 1e-3).unwrap_or(usize::MAX);
+    let labels: Vec<String> = SPEEDS.iter().map(|s| format!("{s}x")).collect();
+    let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(16.))
+        .child(panel_header(Icon::Scissors, "Clip", cx))
+        .child(
+            div()
+                .text_size(px(12.5))
+                .text_color(c(TEXT_DIM))
+                .child(format!(
+                    "Source {} – {} · plays for {}",
+                    super::fmt_time(clip.start),
+                    super::fmt_time(clip.end),
+                    super::fmt_time(clip.output_len())
+                )),
+        )
+        .child(section_label("Speed"))
+        .child(segmented(
+            "clip-speed",
+            &label_refs,
+            speed_idx,
+            Editor::handler(cx, move |this, i: usize, cx| this.set_clip_speed(id, SPEEDS[i], cx)),
+            false,
+        ))
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(c(TEXT_DIM))
+                .child("Drag the clip's edges on the timeline to trim it. Press S to split at the playhead."),
+        )
+        .child(divider())
+        .child(
+            div()
+                .id("clip-delete")
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .h(px(34.))
+                .rounded(px(9.))
+                .when(can_delete, |d| {
+                    d.bg(ca(RECORD_RED, 0.14)).hover(|s| s.bg(ca(RECORD_RED, 0.24))).cursor_pointer()
+                })
+                .when(!can_delete, |d| d.bg(white(0.04)))
+                .text_color(if can_delete { c(0xff8a80) } else { c(TEXT_FAINT) })
+                .child(icon(Icon::Trash).size(px(15.)).text_color(if can_delete { c(0xff8a80) } else { c(TEXT_FAINT) }))
+                .child(div().text_size(px(13.)).child(if can_delete { "Delete clip" } else { "Split first to remove a part" }))
+                .on_click(cx.listener(|this, _, _, cx| this.delete_selected(cx))),
+        )
+        .into_any_element()
 }
 
 fn zoom_panel(ed: &mut Editor, cx: &mut Context<Editor>) -> AnyElement {

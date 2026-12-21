@@ -275,10 +275,21 @@ fn select_mode(mode: Mode, cx: &mut App) {
             Mode::Display => s.main_display_id().map(Selection::Display).unwrap_or(Selection::None),
             _ => Selection::None,
         };
-        if mode == Mode::Device {
-            s.status = Some("iOS device capture is coming soon".into());
-        }
     });
+    if mode == Mode::Device {
+        show_notice("Recording iPhone and iPad screens isn't supported yet.", None, cx);
+        cx.update_global::<AppState, _>(|s, _| s.mode = None);
+        return;
+    }
+    if !same && cx.global::<AppState>().permission_error.is_some() {
+        show_notice(
+            "EasyDemo needs Screen Recording permission. Allow it in System Settings, then reopen EasyDemo.",
+            Some(NoticeAction::ScreenSettings),
+            cx,
+        );
+        cx.update_global::<AppState, _>(|s, _| s.mode = None);
+        return;
+    }
     hide_overlays(cx);
     if !same && mode != Mode::Device {
         show_overlays(cx);
@@ -437,6 +448,7 @@ impl Render for Popover {
                         let id = id.clone();
                         update_settings(cx, |st| st.camera = Some(id));
                         close_popover(cx);
+                        ensure_camera_permission(cx);
                     }));
                 }
                 col.child(menu_row("cam-none", "No camera".into(), s.settings.camera.is_none()).on_click(|_, _, cx| {
@@ -981,8 +993,8 @@ fn begin(target: easydemo_engine::capture::CaptureTarget, cx: &mut App) {
         }
         Err(e) => {
             log::error!("failed to start recording: {e:#}");
-            cx.update_global::<AppState, _>(|s, _| s.status = Some(format!("Couldn't start recording: {e}")));
             open_bar(cx);
+            show_notice(&format!("Couldn't start recording: {e}"), None, cx);
         }
     }
 }
@@ -1014,8 +1026,8 @@ pub fn stop_recording(cx: &mut App) {
                 }
                 Err(e) => {
                     log::error!("recording failed: {e:#}");
-                    cx.update_global::<AppState, _>(|s, _| s.status = Some(format!("Recording failed: {e}")));
                     open_bar(cx);
+                    show_notice(&format!("Recording failed: {e}"), None, cx);
                 }
             }
         });
@@ -1266,4 +1278,149 @@ pub fn debug_select_mode(mode: Mode, cx: &mut App) {
 
 pub fn debug_open_hud(cx: &mut App) {
     open_hud(cx);
+}
+
+// ───────────────────────────── notices ─────────────────────────────
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NoticeAction {
+    ScreenSettings,
+    CameraSettings,
+}
+
+thread_local! {
+    static NOTICE: std::cell::Cell<Option<AnyWindowHandle>> = const { std::cell::Cell::new(None) };
+}
+
+pub struct Notice {
+    text: String,
+    action: Option<NoticeAction>,
+    styled: bool,
+}
+
+/// Show a short message above the record bar (replaces any previous one, hides after a while).
+pub fn show_notice(text: &str, action: Option<NoticeAction>, cx: &mut App) {
+    if let Some(h) = NOTICE.with(|n| n.take()) {
+        close_window(h, cx);
+    }
+    let pb = primary_bounds(cx);
+    let (w, h) = (px(520.), px(if action.is_some() { 96. } else { 64. }));
+    let bar_top = pb.size.height - px(BAR_H + BAR_BOTTOM);
+    let bounds = Bounds { origin: point((pb.size.width - w) / 2.0, bar_top - h - px(10.)), size: size(w, h) };
+    let opts = panel_options(bounds, None, WindowBackgroundAppearance::Blurred, false);
+    let text = text.to_string();
+    cx.open_window(opts, move |window, cx| {
+        NOTICE.with(|n| n.set(Some(window.window_handle())));
+        cx.new(|cx| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(9)).await;
+                let _ = this.update(cx, |_, cx| {
+                    if let Some(h) = NOTICE.with(|n| n.take()) {
+                        cx.defer(move |cx| close_window(h, cx));
+                    }
+                });
+            })
+            .detach();
+            Notice { text, action, styled: false }
+        })
+    })
+    .detach_and_log_err(cx);
+}
+
+impl Render for Notice {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        if !self.styled {
+            platform::style_panel(window, &PanelStyle { radius: 16.0, level: Some(LEVEL_POPOVER), ..Default::default() });
+            self.styled = true;
+        }
+        let action = self.action;
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(8.))
+            .px(px(16.))
+            .bg(ca(GLASS_TINT, 0.84))
+            .rounded(px(16.))
+            .border_1()
+            .border_color(white(0.16))
+            .text_color(white(0.95))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(icon(Icon::Sparkles).size(px(18.)).text_color(c(PURPLE_SOFT)))
+                    .child(div().flex_1().text_size(px(14.)).child(self.text.clone()))
+                    .child(
+                        div()
+                            .id("notice-close")
+                            .cursor_pointer()
+                            .child(icon(Icon::Close).size(px(14.)).text_color(white(0.6)))
+                            .on_click(|_, window, _| window.remove_window()),
+                    ),
+            )
+            .when_some(action, |d, a| {
+                d.child(
+                    div().flex().justify_end().child(
+                        div()
+                            .id("notice-action")
+                            .px(px(12.))
+                            .py(px(6.))
+                            .rounded(px(8.))
+                            .bg(c(PURPLE))
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .child("Open System Settings")
+                            .on_click(move |_, _, _| match a {
+                                NoticeAction::ScreenSettings => platform::open_screen_recording_settings(),
+                                NoticeAction::CameraSettings => platform::open_camera_settings(),
+                            }),
+                    ),
+                )
+            })
+    }
+}
+
+/// Ask for camera access when a camera is picked; explain if it was denied.
+fn ensure_camera_permission(cx: &mut App) {
+    use easydemo_engine::camera::{camera_permission, request_camera_permission};
+    match camera_permission() {
+        Some(true) => {}
+        Some(false) => show_notice(
+            "Camera access is turned off for EasyDemo.",
+            Some(NoticeAction::CameraSettings),
+            cx,
+        ),
+        None => {
+            cx.spawn(async move |cx| {
+                let granted = cx.background_executor().spawn(async move { request_camera_permission() }).await;
+                if !granted {
+                    let _ = cx.update(|cx| {
+                        show_notice("Camera access was denied.", Some(NoticeAction::CameraSettings), cx);
+                        cx.update_global::<AppState, _>(|s, _| s.settings.camera = None);
+                    });
+                }
+            })
+            .detach();
+        }
+    }
+}
+
+/// On launch: make sure we can capture the screen, prompting if needed.
+pub fn check_screen_permission(cx: &mut App) {
+    if platform::screen_access_granted() {
+        return;
+    }
+    platform::request_screen_access();
+    show_notice(
+        "Allow EasyDemo to record your screen in System Settings › Privacy & Security › Screen Recording.",
+        Some(NoticeAction::ScreenSettings),
+        cx,
+    );
+}
+
+pub fn debug_notice(cx: &mut App) {
+    show_notice("This is a test notice.", Some(NoticeAction::ScreenSettings), cx);
 }

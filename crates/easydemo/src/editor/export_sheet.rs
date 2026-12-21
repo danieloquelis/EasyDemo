@@ -84,7 +84,7 @@ impl Editor {
         let cancel = Arc::new(AtomicBool::new(false));
         self.export.job = Some(Job { progress: progress.clone(), cancel: cancel.clone() });
         self.export.result = None;
-        self.playing = None;
+        self.pause();
         let dir = self.dir.clone();
         let project = self.project.clone();
         let (done_tx, done_rx) = std::sync::mpsc::channel::<Result<PathBuf, String>>();

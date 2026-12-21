@@ -72,7 +72,6 @@ pub struct AppState {
     pub recording: Option<RecordingHandle>,
     pub windows: WindowHandles,
     pub permission_error: Option<String>,
-    pub status: Option<String>,
 }
 
 impl Global for AppState {}
@@ -89,7 +88,6 @@ impl AppState {
             recording: None,
             windows: WindowHandles::default(),
             permission_error: None,
-            status: None,
         };
         s.refresh();
         s

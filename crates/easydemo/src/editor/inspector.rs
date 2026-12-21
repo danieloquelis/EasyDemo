@@ -30,6 +30,7 @@ const GRADIENTS: [(u32, u32); 12] = [
     (0x1d976c, 0x93f9b9),
 ];
 
+const CLICK_COLORS: [u32; 6] = [0x3D8BFF, 0xFFC93D, 0xFF4D4D, 0x34C759, 0x8E5CFF, 0x8A8F98];
 const COLORS: [u32; 12] = [
     0x0b0b0d, 0x1e1e24, 0x3a3a44, 0xf2f2f5, 0xffffff, 0x6a5cff, 0x2f7bf6, 0x10b981, 0xf59e0b, 0xef4444, 0xec4899,
     0x14b8a6,
@@ -460,6 +461,20 @@ fn cursor_panel(ed: &mut Editor, cx: &mut Context<Editor>) -> AnyElement {
             cs.click_effect,
             Editor::handler(cx, |this, v: bool, cx| this.edit("cur-click", cx, |p| p.style.cursor.click_effect = v)),
         ))
+        .when(cs.click_effect, |d| {
+            let cur = cs.click_color.to_hex();
+            let items: Vec<_> = CLICK_COLORS
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let v = *v;
+                    swatch(("click-col", i), v == cur).bg(hx(v)).on_click(cx.listener(move |this, _, _, cx| {
+                        this.edit("click-color", cx, |p| p.style.cursor.click_color = CoreRgba::hex(v));
+                    }))
+                })
+                .collect();
+            d.child(grid(items, 6))
+        })
         .child(toggle_line(
             "cur-bounce",
             "Click bounce",

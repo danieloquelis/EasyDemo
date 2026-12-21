@@ -163,15 +163,22 @@ fragment float4 sprite_fs(VOut in [[stage_in]], constant Quad& q [[buffer(0)]],
     return float4(c.rgb * c.a, c.a) * q.params.w;
 }
 
-// Expanding click ring. params.y = ring thickness.
+// Expanding click cue: a tinted disc with a ring. A soft dark halo and a light inner line keep it
+// visible on any background. params: y = ring thickness, z = disc opacity, w = opacity.
 fragment float4 ring_fs(VOut in [[stage_in]], constant Quad& q [[buffer(0)]]) {
-    float2 c = q.rect.zw * 0.5;
-    float r = q.rect.z * 0.5 - q.params.y;
-    float d = abs(length(in.local - c) - r);
-    float a = 1.0 - smoothstep(q.params.y * 0.5 - 1.0, q.params.y * 0.5 + 1.0, d);
-    float fill = (1.0 - smoothstep(r - 1.0, r + 1.0, length(in.local - c))) * 0.18;
-    float alpha = max(a, fill) * q.color.a * q.params.w;
-    return float4(q.color.rgb * alpha, alpha);
+    float th = q.params.y;
+    float r = q.rect.z * 0.5 - th * 2.0;
+    float d = length(in.local - q.rect.zw * 0.5) - r;   // < 0 inside the ring's center line
+    float ring = 1.0 - smoothstep(th * 0.5 - 0.75, th * 0.5 + 0.75, abs(d));
+    float line = (1.0 - smoothstep(th * 0.2, th * 0.45, abs(d + th * 0.75))) * 0.55;
+    float halo = (1.0 - smoothstep(0.0, th * 1.5, max(d - th * 0.4, 0.0))) * step(0.0, d) * 0.22;
+    float disc = (1.0 - smoothstep(-0.75, 0.75, d)) * q.params.z;
+    // premultiplied, back to front: halo, disc, light line, ring
+    float4 c = float4(0.0, 0.0, 0.0, halo);
+    c = float4(q.color.rgb * disc, disc) + c * (1.0 - disc);
+    c = float4(float3(line), line) + c * (1.0 - line);
+    c = float4(q.color.rgb * ring, ring) + c * (1.0 - ring);
+    return c * q.color.a * q.params.w;
 }
 
 // Camera bubble: textured shape with mask. params.x = radius (circle when >= half size).

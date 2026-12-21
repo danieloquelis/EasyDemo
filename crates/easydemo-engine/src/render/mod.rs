@@ -536,11 +536,15 @@ impl Renderer {
             if let Some((rx, ry, p)) = c.ripple {
                 let (rox, roy) = map(sx + rx as f32 * sw, sy + ry as f32 * sh);
                 let ease = 1.0 - (1.0 - p).powi(3);
-                let r = (8.0 + 26.0 * ease) * l.scale * z * style.cursor.size.max(0.5) * 0.8;
+                // Radius of the quad; the shader keeps a small rim for the soft edge.
+                let r = (14.0 + 34.0 * ease) * l.scale * z * style.cursor.size.max(0.5) * 0.8;
+                let k = style.cursor.click_color.0;
+                // Stay strong at first, then fade.
+                let fade = 1.0 - ((p - 0.35) / 0.65).clamp(0.0, 1.0).powi(2);
                 let q = Quad {
                     rect: [rox - r, roy - r, 2.0 * r, 2.0 * r],
-                    color: [1.0, 1.0, 1.0, 0.9 * (1.0 - p)],
-                    params: [0.0, (2.5 * l.scale * z).max(1.0), 0.0, c.opacity],
+                    color: [k[0], k[1], k[2], k[3] * fade],
+                    params: [0.0, ((5.0 - 2.5 * ease) * l.scale * z).max(1.5), 0.45 * (1.0 - ease) + 0.12, c.opacity],
                     viewport,
                     ..Default::default()
                 };

@@ -157,13 +157,14 @@ pub struct CursorStyle {
     pub hide_when_idle: bool,
     /// Ripple effect on click.
     pub click_effect: bool,
+    pub click_color: Rgba,
     /// Briefly shrink the cursor when clicking.
     pub click_bounce: bool,
 }
 
 impl Default for CursorStyle {
     fn default() -> Self {
-        Self { visible: true, size: 1.6, smoothing: 0.5, hide_when_idle: false, click_effect: true, click_bounce: true }
+        Self { visible: true, size: 1.6, smoothing: 0.5, hide_when_idle: false, click_effect: true, click_color: Rgba::hex(0x3D8BFF), click_bounce: true }
     }
 }
 

@@ -123,8 +123,42 @@ pub struct SmoothedCursor {
     clicks: Vec<Click>,
 }
 
-pub const RIPPLE_SECONDS: f64 = 0.45;
+pub const RIPPLE_SECONDS: f64 = 0.6;
 const IDLE_HIDE_AFTER: f64 = 1.6;
+
+/// Bend the smoothed path so it passes exactly through every click.
+fn land_on_clicks(points: &mut [(f64, f64)], clicks: &[Click], rate: f64) {
+    const BEFORE: f64 = 0.25;
+    const AFTER: f64 = 0.3;
+    let ease = |p: f64| p * p * (3.0 - 2.0 * p);
+    // Measure all errors first: windows of quick clicks overlap.
+    let index = |t: f64| ((t * rate).round() as usize).min(points.len() - 1);
+    let errors: Vec<_> = clicks.iter().map(|c| (c.x - points[index(c.t)].0, c.y - points[index(c.t)].1)).collect();
+    let (mut lo, n) = (0, points.len());
+    for i in 0..n {
+        let t = i as f64 / rate;
+        while lo < clicks.len() && clicks[lo].t + AFTER < t {
+            lo += 1;
+        }
+        // Blend between the clicks on either side.
+        let prev = clicks[lo..].iter().rposition(|c| c.t <= t).map(|k| lo + k);
+        let next = prev.map_or(lo, |k| k + 1);
+        let wp = prev.map_or(0.0, |k| {
+            let span = clicks.get(next).map_or(AFTER, |c| (c.t - clicks[k].t).min(AFTER)).max(1e-6);
+            1.0 - ease(((t - clicks[k].t) / span).clamp(0.0, 1.0))
+        });
+        let wn = clicks.get(next).map_or(0.0, |c| {
+            let span = prev.map_or(BEFORE, |k| (c.t - clicks[k].t).min(BEFORE)).max(1e-6);
+            ease((1.0 - (c.t - t) / span).clamp(0.0, 1.0))
+        });
+        for (k, w) in [(prev, wp), (Some(next), wn)] {
+            if let Some(e) = k.and_then(|k| errors.get(k)).filter(|_| w > 0.0) {
+                points[i].0 += e.0 * w;
+                points[i].1 += e.1 * w;
+            }
+        }
+    }
+}
 
 impl SmoothedCursor {
     /// `smoothing` in 0..1. 0 returns the raw path.
@@ -142,8 +176,11 @@ impl SmoothedCursor {
         let (x0, y0, _) = track.raw_at(0.0).unwrap();
         let mut spring = Spring2::new(x0, y0, stiffness, 1.0);
         let dt = 1.0 / rate;
+        // A critically damped spring trails a moving target by 2/omega seconds. Read the path that
+        // much ahead, so the pointer has arrived when a click happens.
+        let lead = if s <= 0.001 { 0.0 } else { 2.0 / stiffness.sqrt() };
         for i in 0..n {
-            let t = i as f64 * dt;
+            let t = i as f64 * dt + lead;
             let (tx, ty, _) = track.raw_at(t).unwrap();
             if s <= 0.001 {
                 points.push((tx, ty));
@@ -151,6 +188,9 @@ impl SmoothedCursor {
             }
             spring.step(tx, ty, dt);
             points.push((spring.x.pos, spring.y.pos));
+        }
+        if s > 0.001 {
+            land_on_clicks(&mut points, &clicks, rate);
         }
         Self { rate, points, track: track.clone(), clicks }
     }
@@ -261,6 +301,15 @@ mod tests {
     }
 
     #[test]
+    fn smoothed_pointer_is_on_target_when_it_clicks() {
+        // A quick flick that clicks 30 ms after arriving.
+        let s = |t, x, down| CursorSample { t, x, y: 0.5, down, shape: CursorShape::Arrow };
+        let track = CursorTrack { samples: vec![s(0.0, 0.1, false), s(1.0, 0.1, false), s(1.2, 0.9, false), s(1.23, 0.9, true)] };
+        let x = SmoothedCursor::new(&track, 0.5, 3.0).position(1.23).unwrap().0;
+        assert!((x - 0.9).abs() < 0.005, "{x}");
+    }
+
+    #[test]
     fn clicks_detected() {
         let c = track().clicks();
         assert_eq!(c.len(), 1);
@@ -272,9 +321,10 @@ mod tests {
         let sm = SmoothedCursor::new(&track(), 0.5, 4.0);
         let (x, y) = sm.position(3.9).unwrap();
         assert!((x - 0.9).abs() < 0.01 && (y - 0.9).abs() < 0.01, "{x} {y}");
-        // Smoothed lags behind raw at t=0.5
+        // Smoothing must not make the pointer trail the real one.
         let (x, _) = sm.position(0.5).unwrap();
-        assert!(x < 0.5);
+        let (raw, _, _) = track().raw_at(0.5).unwrap();
+        assert!((x - raw).abs() < 0.04, "{x} vs {raw}");
     }
 
     #[test]

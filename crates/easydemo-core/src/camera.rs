@@ -29,6 +29,16 @@ impl CameraFrame {
 const RATE: f64 = 120.0;
 /// Fraction of the visible area (per side) the cursor may approach before the camera follows.
 const FOLLOW_MARGIN: f64 = 0.22;
+/// Clicks get closer to the middle than plain movement does.
+const CLICK_MARGIN: f64 = 0.36;
+/// Start moving toward a click this long before it happens, so it is in view in time.
+const CLICK_LEAD: f64 = 0.75;
+/// Look this far ahead on the pointer path.
+const MOVE_LEAD: f64 = 0.25;
+/// While following, the pointer stays at least this far (fraction of the view) from the edge.
+const KEEP_IN_VIEW: f64 = 0.1;
+/// Speed limit for that correction, in recording widths per second.
+const KEEP_SPEED: f64 = 3.0;
 
 #[derive(Clone, Debug, Default)]
 pub struct CameraTrack {
@@ -62,7 +72,14 @@ impl CameraTrack {
                             (x, y)
                         }
                         ZoomTarget::Auto => {
-                            let (mx, my) = cursor.position(t).unwrap_or((0.5, 0.5));
+                            // Upcoming clicks come first, then where the pointer is about to be.
+                            let clicks = cursor.clicks();
+                            let next = clicks.get(clicks.partition_point(|c| c.t < t));
+                            let next = next.filter(|c| c.t - t <= CLICK_LEAD && c.t <= z.end);
+                            let ((mx, my), margin) = match next {
+                                Some(c) => ((c.x, c.y), CLICK_MARGIN),
+                                None => (cursor.position((t + MOVE_LEAD).min(z.end)).unwrap_or((0.5, 0.5)), FOLLOW_MARGIN),
+                            };
                             // A pointer outside the recorded window isn't worth following.
                             let inside = (0.0..=1.0).contains(&mx) && (0.0..=1.0).contains(&my);
                             let half = 0.5 / level;
@@ -72,7 +89,7 @@ impl CameraTrack {
                                 (mx, my)
                             } else {
                                 let (mut fx, mut fy) = follow.unwrap();
-                                let inner = half * (1.0 - 2.0 * FOLLOW_MARGIN);
+                                let inner = half * (1.0 - 2.0 * margin);
                                 if mx > fx + inner {
                                     fx = mx - inner;
                                 } else if mx < fx - inner {
@@ -116,6 +133,20 @@ impl CameraTrack {
             }
             let z = zoom.pos.max(1.0);
             let half = 0.5 / z;
+            // Moving early must not leave the pointer behind.
+            if seg.is_some_and(|s| matches!(s.target, ZoomTarget::Auto)) {
+                if let Some((mx, my)) = cursor.position(t) {
+                    if (0.0..=1.0).contains(&mx) && (0.0..=1.0).contains(&my) {
+                        let reach = half * (1.0 - 2.0 * KEEP_IN_VIEW);
+                        let limit = KEEP_SPEED * dt;
+                        for (s, m) in [(&mut cx, mx), (&mut cy, my)] {
+                            let c = s.pos.clamp(half, 1.0 - half);
+                            let off = c.clamp(m - reach, m + reach).clamp(half, 1.0 - half) - c;
+                            s.pos = c + off.clamp(-limit, limit);
+                        }
+                    }
+                }
+            }
             let fx = cx.pos.clamp(half, 1.0 - half);
             let fy = cy.pos.clamp(half, 1.0 - half);
             let velocity = if i == 0 { (0.0, 0.0, 0.0) } else { ((fx - prev.cx) / dt, (fy - prev.cy) / dt, (z - prev.zoom) / dt) };
@@ -180,6 +211,42 @@ mod tests {
         // Leaves the window: hold the last view instead of running to the corner.
         let f = cam(vec![sample(0.0, 0.3, 0.3), sample(4.0, 0.3, 0.3), sample(4.01, 3.0, 3.0)]).at(9.0);
         assert!(f.cx < 0.5 && f.cy < 0.5, "{f:?}");
+    }
+
+    #[test]
+    fn clicks_and_pointer_are_in_view() {
+        let s = |t, x, y, down| CursorSample { t, x, y, down, shape: CursorShape::Arrow };
+        // Corner to corner in 0.4 s with a click right after arriving, there and back.
+        let track = CursorTrack {
+            samples: vec![
+                s(0.0, 0.1, 0.1, false), s(2.0, 0.1, 0.1, true), s(2.1, 0.1, 0.1, false), s(3.6, 0.1, 0.1, false),
+                s(4.0, 0.9, 0.9, false), s(4.05, 0.9, 0.9, true), s(4.15, 0.9, 0.9, false), s(5.6, 0.9, 0.9, false),
+                s(6.0, 0.1, 0.9, false), s(6.05, 0.1, 0.9, true), s(6.15, 0.1, 0.9, false),
+            ],
+        };
+        let cur = SmoothedCursor::new(&track, 0.5, 10.0);
+        let mut tl = Timeline::new(10.0);
+        tl.auto_zooms(cur.clicks());
+        assert_eq!(tl.zooms.len(), 1);
+        let cam = CameraTrack::compute(&tl, &cur);
+        let inside = |(x, y, w, h): (f64, f64, f64, f64), px: f64, py: f64, pad: f64| {
+            px >= x + pad && px <= x + w - pad && py >= y + pad && py <= y + h - pad
+        };
+        for c in cur.clicks() {
+            assert!(cam.at(c.t).zoom > 1.8, "not zoomed at {}: {:?}", c.t, cam.at(c.t));
+            assert!(inside(cam.at(c.t).visible_rect(), c.x, c.y, 0.04), "click at {} is off: {:?}", c.t, cam.at(c.t));
+        }
+        let mut i = tl.zooms[0].start;
+        while i < tl.zooms[0].end {
+            let (x, y) = cur.position(i).unwrap();
+            assert!(inside(cam.at(i).visible_rect(), x, y, 0.0), "pointer lost at {i}: {x},{y} {:?}", cam.at(i));
+            i += 1.0 / 60.0;
+        }
+        // No jumps: at most a few percent of the recording per frame.
+        for k in 1..600 {
+            let (a, b) = (cam.at((k - 1) as f64 / 60.0), cam.at(k as f64 / 60.0));
+            assert!((a.cx - b.cx).abs() < 0.06 && (a.cy - b.cy).abs() < 0.06, "jump at {k}");
+        }
     }
 
     #[test]

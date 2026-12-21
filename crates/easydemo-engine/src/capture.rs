@@ -44,6 +44,8 @@ pub struct RecordOptions {
     /// Camera device unique id.
     pub camera: Option<String>,
     pub fps: u32,
+    /// Exclude Finder's desktop icon windows from display/area captures.
+    pub hide_desktop_icons: bool,
     /// Project directory to create (e.g. `~/Movies/EasyDemo/Recording 1.easydemo`).
     pub project_dir: PathBuf,
 }
@@ -99,6 +101,18 @@ impl Recorder {
         let own_apps: Vec<&SCRunningApplication> = apps.iter().filter(|a| a.process_id() == own_pid).collect();
 
         let displays = content.displays();
+        let all_windows = content.windows();
+        let desktop_icons: Vec<&SCWindow> = if opts.hide_desktop_icons {
+            all_windows
+                .iter()
+                .filter(|w| {
+                    w.window_layer() < 0
+                        && w.owning_application().map(|a| a.bundle_identifier() == "com.apple.finder").unwrap_or(false)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let find_display = |id: u32| -> anyhow::Result<&SCDisplay> {
             displays.iter().find(|d| d.display_id() == id).context("display not found")
         };
@@ -109,7 +123,7 @@ impl Recorder {
                 let f = d.frame();
                 let filter = SCContentFilter::create()
                     .with_display(d)
-                    .with_excluding_applications(&own_apps, &[])
+                    .with_excluding_applications(&own_apps, &desktop_icons)
                     .build()?;
                 let src = CaptureSource::Display { display_id: *display_id, name: "Display".into() };
                 (filter, src, Rect::new(f.origin.x, f.origin.y, f.size.width, f.size.height), None)
@@ -128,7 +142,7 @@ impl Recorder {
                 let f = d.frame();
                 let filter = SCContentFilter::create()
                     .with_display(d)
-                    .with_excluding_applications(&own_apps, &[])
+                    .with_excluding_applications(&own_apps, &desktop_icons)
                     .build()?;
                 let src = CaptureSource::Area { display_id: *display_id, x: *x, y: *y, width: *width, height: *height };
                 // source rect is display-local

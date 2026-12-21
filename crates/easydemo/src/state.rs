@@ -1,0 +1,245 @@
+//! Global application state shared by the recorder windows.
+
+use gpui::BorrowAppContext;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Instant;
+
+use easydemo_core::project::Project;
+use easydemo_engine::camera::{CameraInfo, list_cameras};
+use easydemo_engine::capture::{CaptureTarget, RecordOptions, Recorder, SystemAudio};
+use easydemo_engine::content::{AppInfo, Content, MicInfo, WindowInfo, apps_with_windows, list_content, list_microphones};
+use gpui::{AnyWindowHandle, Global};
+
+use crate::settings::Settings;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Display,
+    Window,
+    Area,
+    Device,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PopoverKind {
+    Camera,
+    Mic,
+    Sound,
+    Settings,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Selection {
+    None,
+    Display(u32),
+    Window(WindowInfo),
+    /// Global points.
+    Area { display_id: u32, x: f64, y: f64, w: f64, h: f64 },
+}
+
+pub enum RecCmd {
+    Stop(Sender<anyhow::Result<Project>>),
+    Cancel,
+}
+
+pub struct RecordingHandle {
+    pub tx: Sender<RecCmd>,
+    pub started: Instant,
+    #[allow(dead_code)]
+    pub paused_total: f64,
+    pub project_dir: PathBuf,
+    pub target: CaptureTarget,
+}
+
+#[derive(Default)]
+pub struct WindowHandles {
+    pub bar: Option<AnyWindowHandle>,
+    pub popover: Option<(PopoverKind, AnyWindowHandle)>,
+    pub overlays: Vec<AnyWindowHandle>,
+    pub hud: Option<AnyWindowHandle>,
+    pub highlight: Option<AnyWindowHandle>,
+    pub countdown: Option<AnyWindowHandle>,
+}
+
+pub struct AppState {
+    pub settings: Settings,
+    pub content: Content,
+    pub mics: Vec<MicInfo>,
+    pub cameras: Vec<CameraInfo>,
+    pub mode: Option<Mode>,
+    pub selection: Selection,
+    pub recording: Option<RecordingHandle>,
+    pub windows: WindowHandles,
+    pub permission_error: Option<String>,
+    pub status: Option<String>,
+}
+
+impl Global for AppState {}
+
+impl AppState {
+    pub fn new() -> Self {
+        let mut s = Self {
+            settings: Settings::load(),
+            content: Content::default(),
+            mics: Vec::new(),
+            cameras: Vec::new(),
+            mode: None,
+            selection: Selection::None,
+            recording: None,
+            windows: WindowHandles::default(),
+            permission_error: None,
+            status: None,
+        };
+        s.refresh();
+        s
+    }
+
+    pub fn refresh(&mut self) {
+        match list_content() {
+            Ok(c) => {
+                self.content = c;
+                self.permission_error = None;
+            }
+            Err(e) => self.permission_error = Some(e.to_string()),
+        }
+        self.mics = list_microphones();
+        self.cameras = list_cameras();
+    }
+
+    pub fn audio_apps(&self) -> Vec<AppInfo> {
+        apps_with_windows(&self.content)
+    }
+
+    pub fn mic_label(&self) -> String {
+        match &self.settings.mic {
+            None => "No microphone".into(),
+            Some(id) => self
+                .mics
+                .iter()
+                .find(|m| &m.id == id)
+                .map(|m| short_name(&m.name))
+                .unwrap_or_else(|| "Microphone".into()),
+        }
+    }
+
+    pub fn camera_label(&self) -> String {
+        match &self.settings.camera {
+            None => "No camera".into(),
+            Some(id) => self.cameras.iter().find(|c| &c.id == id).map(|c| short_name(&c.name)).unwrap_or_else(|| "Camera".into()),
+        }
+    }
+
+    pub fn sound_label(&self) -> String {
+        let s = &self.settings;
+        if !s.system_audio {
+            return "No system audio".into();
+        }
+        if s.system_audio_all {
+            return "System audio".into();
+        }
+        match s.system_audio_apps.len() {
+            0 => "No apps selected".into(),
+            1 => "Sound from 1 app".into(),
+            n => format!("Sound from {n} apps"),
+        }
+    }
+
+    pub fn system_audio_mode(&self) -> SystemAudio {
+        let s = &self.settings;
+        if !s.system_audio {
+            SystemAudio::Off
+        } else if s.system_audio_all {
+            SystemAudio::All
+        } else if s.system_audio_apps.is_empty() {
+            SystemAudio::Off
+        } else {
+            SystemAudio::Apps(s.system_audio_apps.clone())
+        }
+    }
+
+    pub fn main_display_id(&self) -> Option<u32> {
+        self.content.displays.first().map(|d| d.id)
+    }
+
+    /// Target for the current selection, if complete.
+    pub fn target(&self) -> Option<CaptureTarget> {
+        match &self.selection {
+            Selection::None => None,
+            Selection::Display(id) => Some(CaptureTarget::Display { display_id: *id }),
+            Selection::Window(w) => Some(CaptureTarget::Window { window_id: w.id }),
+            Selection::Area { display_id, x, y, w, h } => {
+                Some(CaptureTarget::Area { display_id: *display_id, x: *x, y: *y, width: *w, height: *h })
+            }
+        }
+    }
+
+    pub fn new_project_dir(&self, label: &str) -> PathBuf {
+        let dir = self.settings.library_dir();
+        let now = chrono_like_now();
+        let base = format!("{} {}", sanitize(label), now);
+        let mut p = dir.join(format!("{base}.{}", easydemo_core::project::PROJECT_EXT));
+        let mut i = 2;
+        while p.exists() {
+            p = dir.join(format!("{base} {i}.{}", easydemo_core::project::PROJECT_EXT));
+            i += 1;
+        }
+        p
+    }
+}
+
+fn short_name(s: &str) -> String {
+    let s = s.replace(" Microphone", "").replace(" Camera", "");
+    if s.chars().count() > 22 { format!("{}…", s.chars().take(21).collect::<String>()) } else { s }
+}
+
+fn sanitize(s: &str) -> String {
+    s.chars().map(|c| if c == '/' || c == ':' { '-' } else { c }).collect()
+}
+
+/// "2026-12-21 00-28-02" in local time (via `date`, avoiding a chrono dependency).
+pub fn chrono_like_now() -> String {
+    std::process::Command::new("date")
+        .arg("+%Y-%m-%d %H.%M.%S")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| crate::cli::timestamp())
+}
+
+/// Start a recording on a dedicated thread that owns the [`Recorder`].
+pub fn spawn_recording(opts: RecordOptions) -> anyhow::Result<RecordingHandle> {
+    let (ready_tx, ready_rx) = channel::<anyhow::Result<()>>();
+    let (tx, rx): (Sender<RecCmd>, Receiver<RecCmd>) = channel();
+    let project_dir = opts.project_dir.clone();
+    let target = opts.target.clone();
+    if std::env::var_os("EASYDEMO_FAKE_RECORD").is_some() {
+        // Test hook: no screen capture; stopping produces a synthetic project.
+        let dir = project_dir.clone();
+        let started = Instant::now();
+        std::thread::Builder::new().name("recorder".into()).spawn(move || {
+            if let Ok(RecCmd::Stop(reply)) = rx.recv() {
+                let secs = started.elapsed().as_secs_f64().max(3.0);
+                let _ = reply.send(easydemo_engine::synth::make_synthetic_project(&dir, secs, true));
+            }
+        })?;
+        return Ok(RecordingHandle { tx, started, paused_total: 0.0, project_dir, target });
+    }
+    std::thread::Builder::new().name("recorder".into()).spawn(move || match Recorder::start(opts) {
+        Ok(rec) => {
+            let _ = ready_tx.send(Ok(()));
+            match rx.recv() {
+                Ok(RecCmd::Stop(reply)) => {
+                    let _ = reply.send(rec.stop());
+                }
+                Ok(RecCmd::Cancel) | Err(_) => rec.cancel(),
+            }
+        }
+        Err(e) => {
+            let _ = ready_tx.send(Err(e));
+        }
+    })?;
+    ready_rx.recv()??;
+    Ok(RecordingHandle { tx, started: Instant::now(), paused_total: 0.0, project_dir, target })
+}

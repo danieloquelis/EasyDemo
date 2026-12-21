@@ -1,15 +1,236 @@
-//! Webcam recording (AVCaptureSession → camera.mov). Implemented in a later milestone.
+//! Webcam: device listing and recording (AVCaptureSession → camera.mov via AVAssetWriter).
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::Duration;
 
-pub struct CameraRecorder;
+use anyhow::{Context as _, anyhow, bail};
+use block2::RcBlock;
+use dispatch2::DispatchQueue;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send};
+use objc2_av_foundation::{
+    AVAuthorizationStatus, AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceDiscoverySession, AVCaptureDeviceInput,
+    AVCaptureDevicePosition, AVCaptureDeviceTypeBuiltInWideAngleCamera, AVCaptureDeviceTypeContinuityCamera,
+    AVCaptureDeviceTypeExternal, AVCaptureOutput, AVCaptureSession, AVCaptureSessionPreset1280x720,
+    AVCaptureVideoDataOutput, AVCaptureVideoDataOutputSampleBufferDelegate, AVMediaTypeVideo,
+};
+use objc2_core_media::CMSampleBuffer;
+use objc2_core_video::{kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_32BGRA};
+use objc2_foundation::{NSArray, NSString};
+use parking_lot::Mutex;
 
-impl CameraRecorder {
-    pub fn start(_device_id: &str, _path: &Path) -> anyhow::Result<Self> {
-        anyhow::bail!("camera capture not implemented yet")
-    }
-    /// Stop recording. Returns the host time (seconds) of the first camera frame.
-    pub fn stop(self) -> anyhow::Result<f64> {
-        anyhow::bail!("camera capture not implemented yet")
+use crate::media::writer::{AssetWriter, VideoCodec, VideoSettings};
+use crate::util::{cmtime_to_seconds, dict, num_i};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CameraInfo {
+    pub id: String,
+    pub name: String,
+}
+
+pub fn list_cameras() -> Vec<CameraInfo> {
+    unsafe {
+        let types = NSArray::from_slice(&[
+            AVCaptureDeviceTypeBuiltInWideAngleCamera,
+            AVCaptureDeviceTypeExternal,
+            AVCaptureDeviceTypeContinuityCamera,
+        ]);
+        let session = AVCaptureDeviceDiscoverySession::discoverySessionWithDeviceTypes_mediaType_position(
+            &types,
+            AVMediaTypeVideo,
+            AVCaptureDevicePosition::Unspecified,
+        );
+        session
+            .devices()
+            .iter()
+            .map(|d| CameraInfo { id: d.uniqueID().to_string(), name: d.localizedName().to_string() })
+            .collect()
     }
 }
+
+/// Camera permission: Some(true) granted, Some(false) denied, None not determined.
+pub fn camera_permission() -> Option<bool> {
+    unsafe {
+        match AVCaptureDevice::authorizationStatusForMediaType(AVMediaTypeVideo.unwrap()) {
+            AVAuthorizationStatus::Authorized => Some(true),
+            AVAuthorizationStatus::NotDetermined => None,
+            _ => Some(false),
+        }
+    }
+}
+
+/// Ask for camera access (shows the system prompt once). Blocks until answered.
+pub fn request_camera_permission() -> bool {
+    let (tx, rx) = mpsc::channel();
+    let block = RcBlock::new(move |granted: Bool| {
+        let _ = tx.send(granted.as_bool());
+    });
+    unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(AVMediaTypeVideo.unwrap(), &block) };
+    rx.recv_timeout(Duration::from_secs(120)).unwrap_or(false)
+}
+
+struct CamState {
+    writer: Option<AssetWriter>,
+    first_host: Option<f64>,
+    frames: u64,
+    width: u32,
+    height: u32,
+    path: std::path::PathBuf,
+    error: Option<String>,
+}
+
+pub struct CamIvars {
+    state: Arc<Mutex<CamState>>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "EasyDemoCameraDelegate"]
+    #[ivars = CamIvars]
+    struct CamDelegate;
+
+    unsafe impl NSObjectProtocol for CamDelegate {}
+
+    unsafe impl AVCaptureVideoDataOutputSampleBufferDelegate for CamDelegate {
+        #[unsafe(method(captureOutput:didOutputSampleBuffer:fromConnection:))]
+        fn did_output(&self, _output: &AVCaptureOutput, sb: &CMSampleBuffer, _conn: &AVCaptureConnection) {
+            let mut st = self.ivars().state.lock();
+            if st.error.is_some() {
+                return;
+            }
+            unsafe {
+                let pts = sb.presentation_time_stamp();
+                if st.writer.is_none() {
+                    let Some(img) = sb.image_buffer() else { return };
+                    let pb: &objc2_core_video::CVPixelBuffer = &*(&*img as *const _ as *const objc2_core_video::CVPixelBuffer);
+                    let w = objc2_core_video::CVPixelBufferGetWidth(pb) as u32;
+                    let h = objc2_core_video::CVPixelBufferGetHeight(pb) as u32;
+                    st.width = w;
+                    st.height = h;
+                    let path = st.path.clone();
+                    match AssetWriter::new(
+                        &path,
+                        Some(VideoSettings {
+                            width: w,
+                            height: h,
+                            fps: 30,
+                            codec: VideoCodec::H264,
+                            bitrate: 6_000_000,
+                            realtime: true,
+                            adaptor: false,
+                        }),
+                        None,
+                    ) {
+                        Ok(mut wr) => {
+                            wr.start_session(pts);
+                            st.writer = Some(wr);
+                            st.first_host = Some(cmtime_to_seconds(pts));
+                        }
+                        Err(e) => {
+                            st.error = Some(format!("{e:#}"));
+                            return;
+                        }
+                    }
+                }
+                if let Some(wr) = st.writer.as_mut() {
+                    if wr.append_video_sample(sb) {
+                        st.frames += 1;
+                    }
+                }
+            }
+        }
+    }
+);
+
+impl CamDelegate {
+    fn new(state: Arc<Mutex<CamState>>) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(CamIvars { state });
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+pub struct CameraRecorder {
+    session: Retained<AVCaptureSession>,
+    _delegate: Retained<CamDelegate>,
+    _queue: dispatch2::DispatchRetained<DispatchQueue>,
+    state: Arc<Mutex<CamState>>,
+}
+
+unsafe impl Send for CameraRecorder {}
+
+impl CameraRecorder {
+    pub fn start(device_id: &str, path: &Path) -> anyhow::Result<Self> {
+        match camera_permission() {
+            Some(true) => {}
+            Some(false) => bail!("camera access denied"),
+            None => {
+                if !request_camera_permission() {
+                    bail!("camera access denied");
+                }
+            }
+        }
+        unsafe {
+            let device = AVCaptureDevice::deviceWithUniqueID(&NSString::from_str(device_id))
+                .or_else(|| list_cameras().first().and_then(|c| AVCaptureDevice::deviceWithUniqueID(&NSString::from_str(&c.id))))
+                .context("camera not found")?;
+            let session = AVCaptureSession::new();
+            session.beginConfiguration();
+            if session.canSetSessionPreset(AVCaptureSessionPreset1280x720) {
+                session.setSessionPreset(AVCaptureSessionPreset1280x720);
+            }
+            let input = AVCaptureDeviceInput::deviceInputWithDevice_error(&device)
+                .map_err(|e| anyhow!("camera input: {}", e.localizedDescription()))?;
+            if !session.canAddInput(&input) {
+                bail!("cannot add camera input");
+            }
+            session.addInput(&input);
+            let output = AVCaptureVideoDataOutput::new();
+            let fmt = num_i(kCVPixelFormatType_32BGRA as i64);
+            let key: &NSString = &*(kCVPixelBufferPixelFormatTypeKey as *const _ as *const NSString);
+            let settings = dict(&[(key, &fmt as &AnyObject)]);
+            output.setVideoSettings(Some(&settings));
+            output.setAlwaysDiscardsLateVideoFrames(true);
+            let state = Arc::new(Mutex::new(CamState {
+                writer: None,
+                first_host: None,
+                frames: 0,
+                width: 0,
+                height: 0,
+                path: path.to_path_buf(),
+                error: None,
+            }));
+            let delegate = CamDelegate::new(state.clone());
+            let queue = DispatchQueue::new("easydemo.camera", None);
+            output.setSampleBufferDelegate_queue(Some(ProtocolObject::from_ref(&*delegate)), Some(&queue));
+            if !session.canAddOutput(&output) {
+                bail!("cannot add camera output");
+            }
+            session.addOutput(&output);
+            session.commitConfiguration();
+            session.startRunning();
+            Ok(Self { session, _delegate: delegate, _queue: queue, state })
+        }
+    }
+
+    /// Stop and finalize. Returns the host time (seconds) of the first frame.
+    pub fn stop(self) -> anyhow::Result<f64> {
+        unsafe { self.session.stopRunning() };
+        std::thread::sleep(Duration::from_millis(100));
+        let (writer, first, err) = {
+            let mut st = self.state.lock();
+            (st.writer.take(), st.first_host, st.error.take())
+        };
+        if let Some(e) = err {
+            bail!(e);
+        }
+        let writer = writer.context("camera produced no frames")?;
+        writer.finish()?;
+        first.context("camera produced no frames")
+    }
+}
+
+#[allow(dead_code)]
+fn _ensure_nsobject(_: &NSObject) {}

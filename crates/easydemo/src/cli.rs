@@ -87,6 +87,7 @@ fn record(args: &[String]) -> anyhow::Result<()> {
         mic: flag(args, "--mic").map(String::from),
         camera: flag(args, "--camera").map(String::from),
         fps,
+        hide_desktop_icons: has(args, "--hide-desktop-icons"),
         project_dir: out.clone(),
     };
     eprintln!("recording {seconds}s → {}", out.display());

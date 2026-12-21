@@ -9,8 +9,12 @@ easydemo-core = { path = "../easydemo-core" }
 easydemo-engine = { path = "../easydemo-engine" }
 gpui.workspace = true
 gpui_platform.workspace = true
-gpui-component.workspace = true
 anyhow.workspace = true
 log.workspace = true
 env_logger.workspace = true
 serde_json.workspace = true
+serde.workspace = true
+objc2 = "0.6"
+objc2-foundation = "0.3.2"
+raw-window-handle = "0.6"
+dispatch2 = "0.3"

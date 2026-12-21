@@ -1,6 +1,5 @@
 //! Camera picture (not written yet) and microphone level.
 
-use anyhow::bail;
 
 /// The live camera picture for the camera window.
 pub struct CameraPreview {

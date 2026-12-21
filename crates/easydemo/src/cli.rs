@@ -50,6 +50,18 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
             println!("{lang}: {}", serde_json::to_string(&words)?);
             Ok(())
         }
+        // Where the presenter's face is in a project's camera video, a few times a second.
+        "faces" => {
+            let dir = rest.first().ok_or_else(|| anyhow::anyhow!("faces DIR"))?;
+            let camera = easydemo_core::ProjectPaths::new(dir).camera();
+            let started = std::time::Instant::now();
+            let track = easydemo_engine::vision::FaceTrack::load_or_analyze(&camera)?;
+            println!("analysed in {:.1}s, faces found: {}", started.elapsed().as_secs_f64(), !track.is_empty());
+            for t in [0.5, 1.5, 2.5, 3.5, 4.5] {
+                println!("{t}s: {:?}", track.at(t));
+            }
+            Ok(())
+        }
         "testpattern" => {
             crate::testpattern::run(flag(rest, "--seconds").unwrap_or("30").parse().unwrap_or(30.0), flag(rest, "--log").map(Into::into));
             Ok(())

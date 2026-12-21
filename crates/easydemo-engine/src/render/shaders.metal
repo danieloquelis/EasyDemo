@@ -155,3 +155,15 @@ fragment float4 camera_fs(VOut in [[stage_in]], constant Quad& q [[buffer(0)]],
     float4 c = tex.sample(s, in.uv);
     return float4(c.rgb, 1.0) * mask * q.params.w;
 }
+
+// ---- BGRA -> 4:2:0 full-range YCbCr (BT.601, matches GPUI's surface shader)
+fragment float yuv_y_fs(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]], sampler s [[sampler(0)]]) {
+    float3 c = tex.sample(s, in.uv).rgb;
+    return dot(c, float3(0.299, 0.587, 0.114));
+}
+
+fragment float2 yuv_c_fs(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]], sampler s [[sampler(0)]]) {
+    float3 c = tex.sample(s, in.uv).rgb;
+    float y = dot(c, float3(0.299, 0.587, 0.114));
+    return float2((c.b - y) / 1.772 + 0.5, (c.r - y) / 1.402 + 0.5);
+}

@@ -100,6 +100,9 @@ pub struct Renderer {
     mip_cam: Option<Texture>,
     bg_image: Option<BgImage>,
     dummy: Texture,
+    rgb_tex: Option<Texture>,
+    yuv_y: Pipeline,
+    yuv_c: Pipeline,
 }
 
 unsafe impl Send for Renderer {}
@@ -137,6 +140,19 @@ impl Renderer {
             ring: make("ring_fs")?,
             camera: make("camera_fs")?,
         };
+        let plain = |frag: &str, fmt: MTLPixelFormat| -> anyhow::Result<Pipeline> {
+            let fs = f(frag)?;
+            let desc = MTLRenderPipelineDescriptor::new();
+            desc.setVertexFunction(Some(&vs));
+            desc.setFragmentFunction(Some(&fs));
+            let ca = unsafe { desc.colorAttachments().objectAtIndexedSubscript(0) };
+            ca.setPixelFormat(fmt);
+            device
+                .newRenderPipelineStateWithDescriptor_error(&desc)
+                .map_err(|e| anyhow!("pipeline {frag}: {}", e.localizedDescription()))
+        };
+        let yuv_y = plain("yuv_y_fs", MTLPixelFormat::R8Unorm)?;
+        let yuv_c = plain("yuv_c_fs", MTLPixelFormat::RG8Unorm)?;
         let sd = MTLSamplerDescriptor::new();
         sd.setMinFilter(MTLSamplerMinMagFilter::Linear);
         sd.setMagFilter(MTLSamplerMinMagFilter::Linear);
@@ -172,6 +188,9 @@ impl Renderer {
             mip_cam: None,
             bg_image: None,
             dummy,
+            rgb_tex: None,
+            yuv_y,
+            yuv_c,
         })
     }
 
@@ -243,6 +262,91 @@ impl Renderer {
     /// Render a frame into `target` (BGRA CVPixelBuffer of the output size).
     pub fn render(&mut self, inp: &FrameInputs, target: &CVPixelBuffer) -> anyhow::Result<()> {
         let (_t_keep, target_tex) = self.texture_for(target)?;
+        self.render_to_texture(inp, &target_tex)
+    }
+
+    /// Render a frame into a 4:2:0 bi-planar full-range YCbCr pixel buffer (for GPUI `surface()`).
+    pub fn render_yuv(&mut self, inp: &FrameInputs, target: &CVPixelBuffer) -> anyhow::Result<()> {
+        let w = inp.layout.width as usize;
+        let h = inp.layout.height as usize;
+        let rgb = match self.rgb_tex.as_ref() {
+            Some(t) if t.width() == w && t.height() == h => t.clone(),
+            _ => {
+                let desc = unsafe {
+                    MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                        MTLPixelFormat::BGRA8Unorm,
+                        w,
+                        h,
+                        false,
+                    )
+                };
+                desc.setUsage(MTLTextureUsage::ShaderRead | MTLTextureUsage::RenderTarget);
+                desc.setStorageMode(MTLStorageMode::Private);
+                let t = self.device.newTextureWithDescriptor(&desc).context("rgb texture")?;
+                self.rgb_tex = Some(t.clone());
+                t
+            }
+        };
+        self.render_to_texture(inp, &rgb)?;
+        let (_yk, y_tex) = self.plane_texture(target, 0, MTLPixelFormat::R8Unorm)?;
+        let (_ck, c_tex) = self.plane_texture(target, 1, MTLPixelFormat::RG8Unorm)?;
+        let cb = self.queue.commandBuffer().context("command buffer")?;
+        for (tex, pipe) in [(&y_tex, &self.yuv_y), (&c_tex, &self.yuv_c)] {
+            let rpd = MTLRenderPassDescriptor::new();
+            let ca = unsafe { rpd.colorAttachments().objectAtIndexedSubscript(0) };
+            ca.setTexture(Some(tex));
+            ca.setLoadAction(MTLLoadAction::DontCare);
+            ca.setStoreAction(MTLStoreAction::Store);
+            let enc = cb.renderCommandEncoderWithDescriptor(&rpd).context("render encoder")?;
+            let vp = [tex.width() as f32, tex.height() as f32];
+            let q = Quad { rect: [0.0, 0.0, vp[0], vp[1]], uv: [0.0, 0.0, 1.0, 1.0], viewport: vp, ..Default::default() };
+            unsafe {
+                enc.setRenderPipelineState(pipe);
+                let qp = NonNull::new(&q as *const Quad as *mut c_void).unwrap();
+                enc.setVertexBytes_length_atIndex(qp, std::mem::size_of::<Quad>(), 0);
+                enc.setFragmentTexture_atIndex(Some(&rgb), 0);
+                enc.setFragmentSamplerState_atIndex(Some(&self.sampler), 0);
+                enc.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::TriangleStrip, 0, 4);
+            }
+            enc.endEncoding();
+        }
+        cb.commit();
+        cb.waitUntilCompleted();
+        Ok(())
+    }
+
+    fn plane_texture(
+        &self,
+        pb: &CVPixelBuffer,
+        plane: usize,
+        format: MTLPixelFormat,
+    ) -> anyhow::Result<(CFRetained<CVMetalTexture>, Texture)> {
+        use objc2_core_video::{CVPixelBufferGetHeightOfPlane, CVPixelBufferGetWidthOfPlane};
+        unsafe {
+            let w = CVPixelBufferGetWidthOfPlane(pb, plane);
+            let h = CVPixelBufferGetHeightOfPlane(pb, plane);
+            let mut out: *mut CVMetalTexture = std::ptr::null_mut();
+            let r = CVMetalTextureCache::create_texture_from_image(
+                None,
+                &self.cache,
+                pb,
+                None,
+                format,
+                w,
+                h,
+                plane,
+                NonNull::from(&mut out),
+            );
+            if r != 0 || out.is_null() {
+                bail!("plane texture failed: {r}");
+            }
+            let cvt = CFRetained::from_raw(NonNull::new_unchecked(out));
+            let tex = CVMetalTextureGetTexture(&cvt).context("no texture")?;
+            Ok((cvt, tex))
+        }
+    }
+
+    fn render_to_texture(&mut self, inp: &FrameInputs, target_tex: &Texture) -> anyhow::Result<()> {
         let (_s_keep, screen_tex) = self.texture_for(inp.screen)?;
         let cam = match inp.camera {
             Some(pb) => Some(self.texture_for(pb)?),
@@ -323,7 +427,7 @@ impl Renderer {
 
         let rpd = MTLRenderPassDescriptor::new();
         let ca = unsafe { rpd.colorAttachments().objectAtIndexedSubscript(0) };
-        ca.setTexture(Some(&target_tex));
+        ca.setTexture(Some(target_tex));
         ca.setLoadAction(MTLLoadAction::Clear);
         ca.setStoreAction(MTLStoreAction::Store);
         ca.setClearColor(MTLClearColor { red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0 });
@@ -560,6 +664,28 @@ pub fn create_pixel_buffer(width: u32, height: u32) -> anyhow::Result<CFRetained
         );
         if r != 0 || out.is_null() {
             bail!("CVPixelBufferCreate failed: {r}");
+        }
+        Ok(CFRetained::from_raw(NonNull::new_unchecked(out)))
+    }
+}
+
+/// Create an IOSurface-backed 4:2:0 bi-planar full-range YCbCr pixel buffer (GPUI surface format).
+pub fn create_yuv_pixel_buffer(width: u32, height: u32) -> anyhow::Result<CFRetained<CVPixelBuffer>> {
+    use objc2_core_video::{CVPixelBufferCreate, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange};
+    let attrs = crate::media::writer::pixel_buffer_attributes_fmt(width, height, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
+    unsafe {
+        let mut out: *mut CVPixelBuffer = std::ptr::null_mut();
+        let cfattrs = &*(Retained::as_ptr(&attrs) as *const objc2_core_foundation::CFDictionary);
+        let r = CVPixelBufferCreate(
+            None,
+            width as usize,
+            height as usize,
+            kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+            Some(cfattrs),
+            NonNull::from(&mut out),
+        );
+        if r != 0 || out.is_null() {
+            bail!("CVPixelBufferCreate (yuv) failed: {r}");
         }
         Ok(CFRetained::from_raw(NonNull::new_unchecked(out)))
     }

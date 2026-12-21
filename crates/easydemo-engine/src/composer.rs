@@ -88,6 +88,19 @@ impl Composer {
 
     /// Render the frame at *source* time `s` into `target` using `layout`.
     pub fn render_source(&mut self, s: f64, layout: OutputLayout, target: &CVPixelBuffer) -> anyhow::Result<()> {
+        self.render_inner(s, layout, target, false)
+    }
+
+    /// Like `render_source` but into a 4:2:0 YCbCr buffer (see `create_yuv_pixel_buffer`).
+    pub fn render_source_yuv(&mut self, s: f64, layout: OutputLayout, target: &CVPixelBuffer) -> anyhow::Result<()> {
+        self.render_inner(s, layout, target, true)
+    }
+
+    pub fn recording(&self) -> &easydemo_core::project::RecordingMeta {
+        &self.project.recording
+    }
+
+    fn render_inner(&mut self, s: f64, layout: OutputLayout, target: &CVPixelBuffer, yuv: bool) -> anyhow::Result<()> {
         let style = self.project.style.clone();
         let cursor = self.cursor.frame(s, &style.cursor);
         let camera_frame = self.camera_track.at(s);
@@ -105,6 +118,6 @@ impl Composer {
             camera_frame,
             cursor,
         };
-        self.renderer.render(&inputs, target)
+        if yuv { self.renderer.render_yuv(&inputs, target) } else { self.renderer.render(&inputs, target) }
     }
 }

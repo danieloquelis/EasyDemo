@@ -295,8 +295,16 @@ impl AssetWriter {
 }
 
 pub fn pixel_buffer_attributes(width: u32, height: u32) -> Retained<NSDictionary<objc2_foundation::NSString, AnyObject>> {
+    pixel_buffer_attributes_fmt(width, height, kCVPixelFormatType_32BGRA)
+}
+
+pub fn pixel_buffer_attributes_fmt(
+    width: u32,
+    height: u32,
+    format: u32,
+) -> Retained<NSDictionary<objc2_foundation::NSString, AnyObject>> {
     unsafe {
-        let fmt = num_i(kCVPixelFormatType_32BGRA as i64);
+        let fmt = num_i(format as i64);
         let w = num_i(width as i64);
         let h = num_i(height as i64);
         let metal = num_b(true);

@@ -1,10 +1,672 @@
-//! Editor window (milestone 3).
+//! Editor window: preview, inspector, timeline and export.
 
+mod export_sheet;
+mod inspector;
+mod timeline_view;
+
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use gpui::App;
+use easydemo_core::project::Project;
+use easydemo_core::style::{AspectRatio, EditStyle};
+use easydemo_core::timeline::Timeline;
+use easydemo_engine::composer::Composer;
+use easydemo_engine::render::create_yuv_pixel_buffer;
+use gpui::{
+    App, Bounds, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Render, StatefulInteractiveElement, Styled,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, point, prelude::*, px, size, surface,
+};
+use objc2_core_foundation::CFRetained;
+use objc2_core_video::CVPixelBuffer;
+
+use crate::icons::{Icon, icon};
+use crate::theme::*;
+use crate::widgets::{Handler, segmented};
+
+pub use export_sheet::ExportState;
+
+thread_local! {
+    static CURRENT: std::cell::RefCell<Option<gpui::WeakEntity<Editor>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Drive the most recently opened editor from debug scenes (EASYDEMO_SCENE).
+pub fn debug_action(cmd: &str, cx: &mut App) {
+    let Some(e) = CURRENT.with(|c| c.borrow().clone()) else { return };
+    let cmd = cmd.to_string();
+    let _ = e.update(cx, |this, cx| {
+        let (name, arg) = cmd.split_once(':').unwrap_or((cmd.as_str(), ""));
+        match name {
+            "play" => this.toggle_play(cx),
+            "seek" => this.seek(arg.parse().unwrap_or(0.0), cx),
+            "select-zoom" => this.selected_zoom = this.project.timeline.zooms.first().map(|z| z.id),
+            "manual" => {
+                if let Some(id) = this.selected_zoom {
+                    this.edit("zoom-mode", cx, |p| {
+                        if let Some(z) = p.timeline.zooms.iter_mut().find(|z| z.id == id) {
+                            z.target = easydemo_core::timeline::ZoomTarget::Manual { x: 0.3, y: 0.3 };
+                        }
+                    });
+                }
+            }
+            "tab" => {
+                this.tab = match arg {
+                    "cursor" => Tab::Cursor,
+                    "camera" => Tab::Camera,
+                    "audio" => Tab::Audio,
+                    _ => Tab::Background,
+                }
+            }
+            "wallpaper" => {
+                let i: usize = arg.parse().unwrap_or(0);
+                this.edit("wallpaper", cx, |p| p.style.background = easydemo_core::style::Background::Wallpaper { index: i })
+            }
+            "aspect" => this.edit("aspect", cx, |p| p.style.aspect = AspectRatio::Vertical9x16),
+            "split" => this.split_at_playhead(cx),
+            "undo" => this.undo(cx),
+            "export-open" => this.export.open = true,
+            "export" => {
+                this.export.open = true;
+                this.start_export(cx)
+            }
+            _ => log::warn!("unknown editor debug action {name}"),
+        }
+        cx.notify();
+    });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tab {
+    Background,
+    Cursor,
+    Camera,
+    Audio,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Quality {
+    Low,
+    Standard,
+    High,
+}
+
+impl Quality {
+    fn height(self) -> u32 {
+        match self {
+            Quality::Low => 540,
+            Quality::Standard => 720,
+            Quality::High => 1080,
+        }
+    }
+}
+
+/// An in-progress drag on the timeline.
+#[derive(Clone, Copy, Debug)]
+pub enum TimelineDrag {
+    Playhead,
+    ZoomMove { id: u64, grab: f64 },
+    ZoomStart { id: u64 },
+    ZoomEnd { id: u64 },
+}
+
+pub struct Editor {
+    pub dir: PathBuf,
+    pub project: Project,
+    composer: Option<Composer>,
+    pub error: Option<String>,
+    undo: Vec<(EditStyle, Timeline)>,
+    redo: Vec<(EditStyle, Timeline)>,
+    last_edit: Option<(Instant, &'static str)>,
+    save_scheduled: bool,
+    /// Playhead in output seconds.
+    pub playhead: f64,
+    playing: Option<(Instant, f64)>,
+    frame_dirty: bool,
+    buffers: Vec<CFRetained<CVPixelBuffer>>,
+    buffer_size: (u32, u32),
+    current: usize,
+    pub tab: Tab,
+    pub selected_zoom: Option<u64>,
+    pub quality: Quality,
+    pub export: ExportState,
+    pub drag: Option<TimelineDrag>,
+    pub timeline_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub manual_dot_bounds: Rc<Cell<Bounds<Pixels>>>,
+    focus: FocusHandle,
+    focused_once: bool,
+}
 
 pub fn open_editor(dir: PathBuf, cx: &mut App) {
-    crate::platform::reveal_in_finder(&dir);
-    crate::recorder_ui::open_bar(cx);
+    let project = match Project::load(&dir) {
+        Ok(p) => p,
+        Err(e) => {
+            log::error!("can't open project {}: {e:#}", dir.display());
+            crate::platform::reveal_in_finder(&dir);
+            return;
+        }
+    };
+    let bounds = match cx.primary_display() {
+        Some(d) => {
+            let b = d.bounds();
+            let w = (b.size.width * 0.86).min(px(1500.));
+            let h = (b.size.height * 0.86).min(px(980.));
+            Bounds { origin: point((b.size.width - w) / 2.0, (b.size.height - h) / 2.0), size: size(w, h) }
+        }
+        None => Bounds { origin: point(px(80.), px(60.)), size: size(px(1400.), px(900.)) },
+    };
+    let opts = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some("EasyDemo".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(16.), px(18.))),
+        }),
+        focus: true,
+        show: true,
+        window_min_size: Some(size(px(1000.), px(680.))),
+        ..Default::default()
+    };
+    cx.open_window(opts, move |window, cx| {
+        window.set_window_title("EasyDemo");
+        let ed = cx.new(|cx| Editor::new(dir, project, cx));
+        CURRENT.with(|c| *c.borrow_mut() = Some(ed.downgrade()));
+        ed
+    })
+    .detach_and_log_err(cx);
+    cx.activate(true);
+}
+
+impl Editor {
+    fn new(dir: PathBuf, project: Project, cx: &mut Context<Self>) -> Self {
+        let paths = easydemo_core::project::ProjectPaths::new(&dir);
+        let (composer, error) = match Composer::with_project(paths, project.clone()) {
+            Ok(c) => (Some(c), None),
+            Err(e) => {
+                log::error!("open project {}: {e:#}", dir.display());
+                (None, Some(format!("Couldn't open recording: {e}")))
+            }
+        };
+        Self {
+            dir,
+            project,
+            composer,
+            error,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            last_edit: None,
+            save_scheduled: false,
+            playhead: 0.0,
+            playing: None,
+            frame_dirty: true,
+            buffers: Vec::new(),
+            buffer_size: (0, 0),
+            current: 0,
+            tab: Tab::Background,
+            selected_zoom: None,
+            quality: Quality::Standard,
+            export: ExportState::default(),
+            drag: None,
+            timeline_bounds: Rc::new(Cell::new(Bounds::default())),
+            manual_dot_bounds: Rc::new(Cell::new(Bounds::default())),
+            focus: cx.focus_handle(),
+            focused_once: false,
+        }
+    }
+
+    pub fn duration(&self) -> f64 {
+        self.project.timeline.output_duration()
+    }
+
+    /// Build a widget callback that runs `f` on this editor.
+    pub fn handler<T: 'static>(
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut Editor, T, &mut Context<Editor>) + 'static,
+    ) -> Handler<T> {
+        let e = cx.entity().downgrade();
+        Rc::new(move |v, _, cx| {
+            let _ = e.update(cx, |this, cx| f(this, v, cx));
+        })
+    }
+
+    /// Apply an undoable edit. Rapid edits with the same key (e.g. slider drags) coalesce into one step.
+    pub fn edit(&mut self, key: &'static str, cx: &mut Context<Self>, f: impl FnOnce(&mut Project)) {
+        let now = Instant::now();
+        let coalesce = matches!(self.last_edit, Some((t, k)) if k == key && now - t < Duration::from_millis(600));
+        if !coalesce {
+            self.undo.push((self.project.style.clone(), self.project.timeline.clone()));
+            if self.undo.len() > 200 {
+                self.undo.remove(0);
+            }
+            self.redo.clear();
+        }
+        self.last_edit = Some((now, key));
+        f(&mut self.project);
+        self.project.timeline.normalize_zooms();
+        self.after_change(cx);
+    }
+
+    fn after_change(&mut self, cx: &mut Context<Self>) {
+        if let Some(c) = self.composer.as_mut() {
+            c.set_project(self.project.clone());
+        }
+        if let Some(id) = self.selected_zoom {
+            if !self.project.timeline.zooms.iter().any(|z| z.id == id) {
+                self.selected_zoom = None;
+            }
+        }
+        self.playhead = self.playhead.min(self.duration());
+        self.frame_dirty = true;
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        if let Some((style, tl)) = self.undo.pop() {
+            self.redo.push((std::mem::replace(&mut self.project.style, style), std::mem::replace(&mut self.project.timeline, tl)));
+            self.last_edit = None;
+            self.after_change(cx);
+        }
+    }
+
+    pub fn redo(&mut self, cx: &mut Context<Self>) {
+        if let Some((style, tl)) = self.redo.pop() {
+            self.undo.push((std::mem::replace(&mut self.project.style, style), std::mem::replace(&mut self.project.timeline, tl)));
+            self.last_edit = None;
+            self.after_change(cx);
+        }
+    }
+
+    fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        if self.save_scheduled {
+            return;
+        }
+        self.save_scheduled = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(500)).await;
+            let _ = this.update(cx, |this, _| {
+                this.save_scheduled = false;
+                if let Err(e) = this.project.save(&this.dir) {
+                    log::error!("saving project: {e:#}");
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn seek(&mut self, t: f64, cx: &mut Context<Self>) {
+        self.playhead = t.clamp(0.0, self.duration());
+        if let Some((_, _)) = self.playing {
+            self.playing = Some((Instant::now(), self.playhead));
+        }
+        self.frame_dirty = true;
+        cx.notify();
+    }
+
+    pub fn toggle_play(&mut self, cx: &mut Context<Self>) {
+        if self.playing.is_some() {
+            self.playing = None;
+            cx.notify();
+            return;
+        }
+        if self.playhead >= self.duration() - 0.02 {
+            self.playhead = 0.0;
+        }
+        self.playing = Some((Instant::now(), self.playhead));
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(16)).await;
+                let keep = this
+                    .update(cx, |this, cx| {
+                        let Some((t0, base)) = this.playing else { return false };
+                        let t = base + t0.elapsed().as_secs_f64();
+                        let dur = this.duration();
+                        if t >= dur {
+                            this.playhead = dur;
+                            this.playing = None;
+                        } else {
+                            this.playhead = t;
+                        }
+                        this.frame_dirty = true;
+                        cx.notify();
+                        this.playing.is_some()
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.playing.is_some()
+    }
+
+    /// Current source time under the playhead.
+    pub fn source_time(&self) -> f64 {
+        self.project.timeline.to_source(self.playhead).map(|(_, s)| s).unwrap_or(0.0)
+    }
+
+    fn ensure_frame(&mut self) {
+        if !self.frame_dirty {
+            return;
+        }
+        let Some(comp) = self.composer.as_mut() else { return };
+        let layout = comp.layout(self.quality.height());
+        let want = (layout.width, layout.height);
+        if self.buffer_size != want || self.buffers.is_empty() {
+            self.buffers.clear();
+            for _ in 0..2 {
+                match create_yuv_pixel_buffer(want.0, want.1) {
+                    Ok(b) => self.buffers.push(b),
+                    Err(e) => {
+                        self.error = Some(format!("{e}"));
+                        return;
+                    }
+                }
+            }
+            self.buffer_size = want;
+        }
+        let s = self.project.timeline.to_source(self.playhead).map(|(_, s)| s).unwrap_or(0.0);
+        let next = (self.current + 1) % self.buffers.len();
+        match comp.render_source_yuv(s, layout, &self.buffers[next]) {
+            Ok(()) => {
+                self.current = next;
+                self.frame_dirty = false;
+            }
+            Err(e) => {
+                log::warn!("preview render at {s:.3}: {e:#}");
+                self.frame_dirty = false;
+            }
+        }
+    }
+
+    pub fn split_at_playhead(&mut self, cx: &mut Context<Self>) {
+        let t = self.playhead;
+        self.edit("split", cx, |p| {
+            p.timeline.split_at(t);
+        });
+    }
+
+    pub fn add_zoom_at(&mut self, s: f64, cx: &mut Context<Self>) {
+        let dur = self.project.timeline.source_duration;
+        let start = (s - 0.5).max(0.0);
+        let end = (start + 2.5).min(dur);
+        if end - start < 0.4 {
+            return;
+        }
+        let mut new_id = 0;
+        self.edit("add-zoom", cx, |p| {
+            new_id = p.timeline.add_zoom(start, end, easydemo_core::timeline::DEFAULT_ZOOM, easydemo_core::timeline::ZoomTarget::Auto);
+        });
+        self.selected_zoom = Some(new_id);
+        cx.notify();
+    }
+
+    pub fn delete_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.selected_zoom.take() {
+            self.edit("delete-zoom", cx, |p| p.timeline.remove_zoom(id));
+        }
+    }
+
+    fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &ev.keystroke;
+        let cmd = k.modifiers.platform;
+        match k.key.as_str() {
+            "space" => self.toggle_play(cx),
+            "z" if cmd && k.modifiers.shift => self.redo(cx),
+            "z" if cmd => self.undo(cx),
+            "backspace" | "delete" => self.delete_selected(cx),
+            "s" if !cmd => self.split_at_playhead(cx),
+            "e" if cmd => self.export.open = true,
+            "left" => self.seek(self.playhead - if k.modifiers.shift { 1.0 } else { 1.0 / 30.0 }, cx),
+            "right" => self.seek(self.playhead + if k.modifiers.shift { 1.0 } else { 1.0 / 30.0 }, cx),
+            "escape" => {
+                if self.export.open && !self.export.running() {
+                    self.export.open = false;
+                } else {
+                    self.selected_zoom = None;
+                }
+            }
+            "w" if cmd => window.remove_window(),
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn on_drag_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag else { return };
+        if !ev.dragging() {
+            self.drag = None;
+            return;
+        }
+        let b = self.timeline_bounds.get();
+        if b.size.width <= px(1.) {
+            return;
+        }
+        let frac = f64::from((ev.position.x - b.origin.x) / b.size.width).clamp(0.0, 1.0);
+        let t = frac * self.duration();
+        let tl = &self.project.timeline;
+        let s = tl.to_source(t).map(|(_, s)| s).unwrap_or(t);
+        match drag {
+            TimelineDrag::Playhead => self.seek(t, cx),
+            TimelineDrag::ZoomMove { id, grab } => {
+                let src_dur = tl.source_duration;
+                self.edit("zoom-drag", cx, |p| {
+                    if let Some(z) = p.timeline.zooms.iter_mut().find(|z| z.id == id) {
+                        let len = z.end - z.start;
+                        let start = (s - grab).clamp(0.0, (src_dur - len).max(0.0));
+                        z.start = start;
+                        z.end = start + len;
+                    }
+                });
+            }
+            TimelineDrag::ZoomStart { id } => self.edit("zoom-drag", cx, |p| {
+                if let Some(z) = p.timeline.zooms.iter_mut().find(|z| z.id == id) {
+                    z.start = s.min(z.end - 0.4).max(0.0);
+                }
+            }),
+            TimelineDrag::ZoomEnd { id } => {
+                let src_dur = tl.source_duration;
+                self.edit("zoom-drag", cx, |p| {
+                    if let Some(z) = p.timeline.zooms.iter_mut().find(|z| z.id == id) {
+                        z.end = s.max(z.start + 0.4).min(src_dur);
+                    }
+                })
+            }
+        }
+    }
+
+    fn render_topbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let can_undo = !self.undo.is_empty();
+        let can_redo = !self.redo.is_empty();
+        div()
+            .h(px(52.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .pl(px(92.))
+            .pr(px(14.))
+            .gap(px(8.))
+            .border_b_1()
+            .border_color(c(PANEL_BORDER))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon(Icon::Record).size(px(16.)).text_color(c(PURPLE_SOFT)))
+                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(self.project.name.clone())),
+            )
+            .child(div().flex_1())
+            .child(
+                top_icon("undo", Icon::Undo, can_undo).on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
+            )
+            .child(
+                top_icon("redo", Icon::Redo, can_redo).on_click(cx.listener(|this, _, _, cx| this.redo(cx))),
+            )
+            .child(div().w(px(10.)))
+            .child(
+                div()
+                    .id("export-open")
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(34.))
+                    .px(px(16.))
+                    .rounded(px(9.))
+                    .bg(c(PURPLE))
+                    .hover(|s| s.bg(c(PURPLE_DARK)))
+                    .cursor_pointer()
+                    .child(icon(Icon::Export).size(px(16.)).text_color(white(1.0)))
+                    .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child("Export"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.export.open = true;
+                        this.playing = None;
+                        cx.notify();
+                    })),
+            )
+    }
+
+    fn render_preview(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        self.ensure_frame();
+        let aspect = self.project.style.aspect;
+        let aspects = [
+            AspectRatio::Auto,
+            AspectRatio::Wide16x9,
+            AspectRatio::Vertical9x16,
+            AspectRatio::Square,
+            AspectRatio::Classic4x3,
+        ];
+        let labels: Vec<&'static str> = aspects.iter().map(|a| a.label()).collect();
+        let aspect_idx = aspects.iter().position(|a| *a == aspect).unwrap_or(0);
+        let q_idx = match self.quality {
+            Quality::Low => 0,
+            Quality::Standard => 1,
+            Quality::High => 2,
+        };
+        let frame = self.buffers.get(self.current).cloned();
+        let content = match (&self.error, frame) {
+            (Some(err), _) => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(c(TEXT_DIM))
+                .child(err.clone())
+                .into_any_element(),
+            (None, Some(buf)) => surface(buf).object_fit(ObjectFit::Contain).size_full().into_any_element(),
+            (None, None) => div().into_any_element(),
+        };
+        div()
+            .flex_1()
+            .min_h(px(200.))
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h(px(100.)).p(px(24.)).child(content))
+            .child(
+                div()
+                    .h(px(46.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(14.))
+                    .child(icon(Icon::Layout).size(px(16.)).text_color(c(TEXT_DIM)))
+                    .child(div().w(px(330.)).child(segmented(
+                        "aspect",
+                        &labels,
+                        aspect_idx,
+                        Self::handler(cx, move |this, i: usize, cx| {
+                            this.edit("aspect", cx, |p| p.style.aspect = aspects[i]);
+                        }),
+                        false,
+                    )))
+                    .child(div().w(px(14.)))
+                    .child(div().text_size(px(12.)).text_color(c(TEXT_DIM)).child("Preview"))
+                    .child(div().w(px(200.)).child(segmented(
+                        "quality",
+                        &["Low", "Medium", "High"],
+                        q_idx,
+                        Self::handler(cx, |this, i: usize, cx| {
+                            this.quality = [Quality::Low, Quality::Standard, Quality::High][i];
+                            this.frame_dirty = true;
+                            cx.notify();
+                        }),
+                        false,
+                    ))),
+            )
+    }
+}
+
+fn top_icon(id: &'static str, i: Icon, enabled: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(32.))
+        .rounded(px(8.))
+        .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(white(0.08))))
+        .child(icon(i).size(px(17.)).text_color(if enabled { c(TEXT) } else { c(TEXT_FAINT) }))
+}
+
+pub fn fmt_time(t: f64) -> String {
+    let t = t.max(0.0);
+    let m = (t / 60.0).floor() as u32;
+    let s = t - m as f64 * 60.0;
+    format!("{m}:{:05.2}", s)
+}
+
+impl Render for Editor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focused_once {
+            self.focus.focus(window, cx);
+            self.focused_once = true;
+        }
+        let tl_bounds = self.timeline_bounds.clone();
+        let topbar = self.render_topbar(cx);
+        let preview = self.render_preview(cx);
+        let inspector = inspector::render(self, cx);
+        let timeline = timeline_view::render(self, cx);
+        let sheet = export_sheet::render(self, cx);
+        let _ = tl_bounds;
+        div()
+            .id("editor")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .on_mouse_move(cx.listener(Self::on_drag_move))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if this.drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .bg(c(EDITOR_BG))
+            .text_color(c(TEXT))
+            .text_size(px(13.))
+            .child(topbar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(200.))
+                    .flex()
+                    .child(preview)
+                    .child(inspector),
+            )
+            .child(timeline)
+            .children(sheet)
+            .child(canvas(|_, _, _| (), |_, _, _, _| ()).absolute().size_0())
+    }
 }

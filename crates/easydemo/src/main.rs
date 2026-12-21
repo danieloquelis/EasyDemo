@@ -35,7 +35,10 @@ fn run_app() {
         cx.set_global(AppState::new());
         let scene = std::env::var("EASYDEMO_SCENE").ok();
         match scene.as_deref() {
-            Some(s) if s.starts_with("editor:") => editor::open_editor(s.trim_start_matches("editor:").into(), cx),
+            Some(s) if s.starts_with("editor:") => {
+                let first = s.split(';').next().unwrap_or(s);
+                editor::open_editor(first.trim_start_matches("editor:").into(), cx)
+            }
             _ => recorder_ui::open_bar(cx),
         }
         cx.activate(true);
@@ -78,6 +81,7 @@ fn apply_step(scene: String, delay_ms: u64, cx: &mut App) {
                     }),
                     "start" => recorder_ui::start_recording(cx),
                     "stop" => recorder_ui::stop_recording(cx),
+                    p if p.starts_with("ed.") => editor::debug_action(&p[3..], cx),
                     "hud" => recorder_ui::debug_open_hud(cx),
                     _ => {}
                 }

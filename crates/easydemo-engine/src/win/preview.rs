@@ -2,18 +2,28 @@
 
 use anyhow::bail;
 
-pub struct CameraPreview {}
+/// The live camera picture for the camera window.
+pub struct CameraPreview {
+    id: String,
+    running: std::sync::Mutex<Option<super::camera::Listening>>,
+    latest: std::sync::Arc<parking_lot::Mutex<Option<image::RgbaImage>>>,
+}
 
 impl CameraPreview {
-    pub fn new(_device_id: &str) -> anyhow::Result<Self> {
-        bail!("the camera isn't supported on Windows yet")
+    pub fn new(device_id: &str) -> anyhow::Result<Self> {
+        Ok(Self { id: device_id.into(), running: Default::default(), latest: Default::default() })
     }
 
-    pub fn start(&self) {}
+    pub fn start(&self) {
+        match super::camera::preview(&self.id, self.latest.clone()) {
+            Ok(l) => *self.running.lock().unwrap() = Some(l),
+            Err(e) => log::warn!("camera preview: {e:#}"),
+        }
+    }
 
     /// The newest picture as BGRA, if there is one since the last call.
     pub fn take_picture(&self) -> Option<image::RgbaImage> {
-        None
+        self.latest.lock().take()
     }
 }
 

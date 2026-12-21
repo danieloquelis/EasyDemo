@@ -268,9 +268,14 @@ pub const TEST_DEVICE: &str = "test-device";
 const CAMERA_SIZE: f32 = 240.0;
 pub const CAMERA_RADIUS: f32 = 76.0;
 
+/// Self-tests use pretend devices, unless `EASYDEMO_REAL_DEVICES` is set on a PC set aside for tests.
+fn pretend_devices() -> bool {
+    platform::is_self_test() && std::env::var_os("EASYDEMO_REAL_DEVICES").is_none()
+}
+
 /// Without permission nothing is opened: it is asked for when a device is picked.
 fn may_preview(id: &str, permission: fn() -> Option<bool>) -> bool {
-    if platform::is_self_test() { id == TEST_DEVICE } else { permission() == Some(true) }
+    if pretend_devices() { id == TEST_DEVICE } else { permission() == Some(true) }
 }
 
 /// The moving bar under the microphone's name.
@@ -282,7 +287,7 @@ struct Meter {
 
 impl Meter {
     fn open(id: &str, cx: &mut App) -> Option<gpui::Entity<Self>> {
-        let mic = if platform::is_self_test() {
+        let mic = if pretend_devices() {
             None
         } else {
             match MicMeter::new(id) {
@@ -366,7 +371,7 @@ fn sync_camera_preview(cx: &mut App) {
 }
 
 fn open_camera_preview(id: String, cx: &mut App) {
-    let camera = if platform::is_self_test() {
+    let camera = if pretend_devices() {
         None
     } else {
         match CameraPreview::new(&id) {

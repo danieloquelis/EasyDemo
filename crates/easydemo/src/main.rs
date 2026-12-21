@@ -244,6 +244,11 @@ fn apply_step(scene: String, delay_ms: u64, cx: &mut App) {
                     }
                     p if p.starts_with("ed.") => editor::debug_action(&p[3..], cx),
                     // Pretend devices: self-tests never switch on the real ones.
+                    // The real first camera and the default microphone, for tests on a PC set aside for them.
+                    "real-devices" => cx.update_global::<AppState, _>(|s, _| {
+                        s.settings.camera = easydemo_engine::camera::list_cameras().first().map(|c| c.id.clone());
+                        s.settings.mic = Some("default".into());
+                    }),
                     "devices" => cx.update_global::<AppState, _>(|s, _| {
                         s.settings.camera = Some(recorder_ui::TEST_DEVICE.into());
                         s.settings.mic = Some(recorder_ui::TEST_DEVICE.into());

@@ -84,6 +84,10 @@ fn list() -> anyhow::Result<()> {
     for m in content::list_microphones() {
         println!("  {} {}{}", m.id, m.name, if m.is_default { " (default)" } else { "" });
     }
+    println!("Cameras:");
+    for c in easydemo_engine::camera::list_cameras() {
+        println!("  {} {}", c.id, c.name);
+    }
     Ok(())
 }
 

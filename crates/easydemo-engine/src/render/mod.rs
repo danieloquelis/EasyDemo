@@ -9,8 +9,8 @@ use std::ptr::NonNull;
 use anyhow::{Context as _, anyhow, bail};
 use easydemo_core::camera::CameraFrame;
 use easydemo_core::cursor::CursorFrame;
-use easydemo_core::layout::OutputLayout;
-use easydemo_core::style::{Background, CameraShape, Corner, EditStyle, WALLPAPERS};
+use easydemo_core::layout::{OutputLayout, RectF, SQUIRCLE_EXPONENT, camera_uv, floating_camera};
+use easydemo_core::style::{Background, CameraLayout, CameraStyle, EditStyle, LOOKS, WALLPAPERS};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_core_foundation::CFRetained;
@@ -22,7 +22,7 @@ use objc2_foundation::NSString;
 use objc2_metal::{
     MTLBlendFactor, MTLBlitCommandEncoder, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
     MTLCreateSystemDefaultDevice, MTLDevice, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType,
-    MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState,
+    MTLRegion, MTLRenderCommandEncoder, MTLScissorRect, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState,
     MTLSamplerAddressMode, MTLSamplerDescriptor, MTLSamplerMinMagFilter, MTLSamplerMipFilter, MTLSamplerState, MTLSize,
     MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
@@ -57,6 +57,39 @@ struct Bg {
     p: [f32; 4],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+struct Grade {
+    a: [f32; 4],
+    b: [f32; 4],
+    p: [f32; 4],
+}
+
+impl Grade {
+    fn new(cam: &CameraStyle, look: Option<usize>, use_mask: bool) -> Self {
+        let l = look.and_then(|i| LOOKS.get(i)).copied().unwrap_or_default();
+        Self {
+            a: [l.exposure, l.fill, l.contrast, l.saturation],
+            b: [l.warmth, l.tint, l.fade, l.split],
+            p: [if look.is_some() { cam.look_strength } else { 0.0 }, cam.sharpen, cam.edge_softness, use_mask as u8 as f32],
+        }
+    }
+}
+
+/// Corner radius and exponent of the camera picture: a squircle that turns into a true circle at 1.
+fn camera_corner(roundness: f32, short: f32) -> (f32, f32) {
+    let k = roundness.clamp(0.0, 1.0);
+    let t = ((k - 0.8) / 0.2).clamp(0.0, 1.0);
+    // The superellipse looks tighter than an arc of the same radius, so it gets a larger one.
+    let radius = (k * (1.35 - 0.35 * t)).min(1.0) * short / 2.0;
+    (radius, SQUIRCLE_EXPONENT + (2.0 - SQUIRCLE_EXPONENT) * t)
+}
+
+fn lerp_rect(a: RectF, b: RectF, t: f32) -> RectF {
+    let l = |a: f32, b: f32| a + (b - a) * t;
+    (l(a.0, b.0), l(a.1, b.1), l(a.2, b.2), l(a.3, b.3))
+}
+
 fn hex4(h: u32) -> [f32; 4] {
     [((h >> 16) & 0xff) as f32 / 255.0, ((h >> 8) & 0xff) as f32 / 255.0, (h & 0xff) as f32 / 255.0, 1.0]
 }
@@ -81,10 +114,19 @@ struct BgImage {
 pub struct FrameInputs<'a> {
     pub screen: &'a CVPixelBuffer,
     pub camera: Option<&'a CVPixelBuffer>,
+    /// Person mask for the cutout layout.
+    pub person: Option<&'a CVPixelBuffer>,
+    /// Face center and height in the camera picture.
+    pub face: Option<(f32, f32, f32)>,
+    /// 0 hides the camera (used during silence).
+    pub camera_visibility: f32,
     pub style: &'a EditStyle,
     pub layout: OutputLayout,
     pub camera_frame: CameraFrame,
+    /// Zoom camera and pointer at the start of the exposure, for motion blur.
+    pub before: CameraFrame,
     pub cursor: Option<CursorFrame>,
+    pub cursor_before: Option<(f64, f64)>,
 }
 
 pub struct Renderer {
@@ -346,6 +388,113 @@ impl Renderer {
         }
     }
 
+    fn draw_camera(
+        &self,
+        enc: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+        q: &Quad,
+        grade: &Grade,
+        camera: &Texture,
+        person: Option<&Texture>,
+    ) {
+        unsafe {
+            enc.setRenderPipelineState(&self.pipelines.camera);
+            let qp = NonNull::new(q as *const Quad as *mut c_void).unwrap();
+            enc.setVertexBytes_length_atIndex(qp, std::mem::size_of::<Quad>(), 0);
+            enc.setFragmentBytes_length_atIndex(qp, std::mem::size_of::<Quad>(), 0);
+            let gp = NonNull::new(grade as *const Grade as *mut c_void).unwrap();
+            enc.setFragmentBytes_length_atIndex(gp, std::mem::size_of::<Grade>(), 1);
+            enc.setFragmentTexture_atIndex(Some(camera), 0);
+            enc.setFragmentTexture_atIndex(Some(person.unwrap_or(&self.dummy)), 1);
+            enc.setFragmentSamplerState_atIndex(Some(&self.sampler), 0);
+            enc.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::TriangleStrip, 0, 4);
+        }
+    }
+
+    /// Copy an 8-bit mask into a texture (Vision's buffers aren't always Metal compatible).
+    fn mask_texture(&self, pb: &CVPixelBuffer) -> anyhow::Result<Texture> {
+        use objc2_core_video::{
+            CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferLockBaseAddress,
+            CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
+        };
+        let (w, h) = (CVPixelBufferGetWidth(pb), CVPixelBufferGetHeight(pb));
+        unsafe {
+            let desc = MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                MTLPixelFormat::R8Unorm,
+                w,
+                h,
+                false,
+            );
+            desc.setUsage(MTLTextureUsage::ShaderRead);
+            desc.setStorageMode(MTLStorageMode::Shared);
+            let tex = self.device.newTextureWithDescriptor(&desc).context("mask texture")?;
+            CVPixelBufferLockBaseAddress(pb, CVPixelBufferLockFlags::ReadOnly);
+            if let Some(base) = NonNull::new(CVPixelBufferGetBaseAddress(pb)) {
+                tex.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+                    MTLRegion { origin: MTLOrigin { x: 0, y: 0, z: 0 }, size: MTLSize { width: w, height: h, depth: 1 } },
+                    0,
+                    base,
+                    CVPixelBufferGetBytesPerRow(pb),
+                );
+            }
+            CVPixelBufferUnlockBaseAddress(pb, CVPixelBufferLockFlags::ReadOnly);
+            Ok(tex)
+        }
+    }
+
+    /// Small square pictures of a camera frame, one per look (`None` = unchanged).
+    pub fn camera_thumbs(&mut self, frame: &CVPixelBuffer, cam: &CameraStyle, looks: &[Option<usize>], uv: [f32; 4], w: u32, h: u32) -> anyhow::Result<Vec<image::RgbaImage>> {
+        let (_keep, tex) = self.texture_for(frame)?;
+        let flat = CameraStyle { sharpen: 0.0, look_strength: 1.0, ..cam.clone() };
+        let uv = if cam.mirror { [uv[2], uv[1], uv[0], uv[3]] } else { uv };
+        let small = self.with_mips(&tex)?;
+        let mut out = Vec::new();
+        for look in looks {
+            let target = create_pixel_buffer(w, h)?;
+            let (_tk, tt) = self.texture_for(&target)?;
+            let cb = self.queue.commandBuffer().context("command buffer")?;
+            let rpd = MTLRenderPassDescriptor::new();
+            let ca = unsafe { rpd.colorAttachments().objectAtIndexedSubscript(0) };
+            ca.setTexture(Some(&tt));
+            ca.setLoadAction(MTLLoadAction::Clear);
+            ca.setStoreAction(MTLStoreAction::Store);
+            let enc = cb.renderCommandEncoderWithDescriptor(&rpd).context("render encoder")?;
+            let (wf, hf) = (w as f32, h as f32);
+            let q = Quad { rect: [0.0, 0.0, wf, hf], uv, params: [0.0, 2.0, 0.0, 1.0], viewport: [wf, hf], ..Default::default() };
+            self.draw_camera(&enc, &q, &Grade::new(&flat, *look, false), &small, None);
+            enc.endEncoding();
+            cb.commit();
+            cb.waitUntilCompleted();
+            out.push(pixel_buffer_to_rgba(&target)?);
+        }
+        Ok(out)
+    }
+
+    /// Copy a texture into one with mipmaps.
+    fn with_mips(&mut self, tex: &Texture) -> anyhow::Result<Texture> {
+        let mut slot = None;
+        let mip = Self::ensure_mip(&mut slot, &self.device, tex.width(), tex.height())?;
+        let cb = self.queue.commandBuffer().context("command buffer")?;
+        let blit = cb.blitCommandEncoder().context("blit encoder")?;
+        unsafe {
+            blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                tex,
+                0,
+                0,
+                MTLOrigin { x: 0, y: 0, z: 0 },
+                MTLSize { width: tex.width(), height: tex.height(), depth: 1 },
+                &mip,
+                0,
+                0,
+                MTLOrigin { x: 0, y: 0, z: 0 },
+            );
+        }
+        blit.generateMipmapsForTexture(&mip);
+        blit.endEncoding();
+        cb.commit();
+        cb.waitUntilCompleted();
+        Ok(mip)
+    }
+
     fn render_to_texture(&mut self, inp: &FrameInputs, target_tex: &Texture) -> anyhow::Result<()> {
         let (_s_keep, screen_tex) = self.texture_for(inp.screen)?;
         let cam = match inp.camera {
@@ -360,24 +509,47 @@ impl Renderer {
         let style = inp.style;
 
         // ---- view transform (zoom camera)
-        let (sx, sy, sw, sh) = l.screen;
-        let z = inp.camera_frame.zoom.max(1.0) as f32;
-        let fx = sx + inp.camera_frame.cx as f32 * sw;
-        let fy = sy + inp.camera_frame.cy as f32 * sh;
-        let vw = w / z;
-        let vh = h / z;
+        let show = if cam.is_some() { inp.camera_visibility.clamp(0.0, 1.0) } else { 0.0 };
+        let split = l.split_camera;
+        // A split camera that hides gives its place to the screen.
+        let (sx, sy, sw, sh) = if split.is_some() { lerp_rect(l.screen_alone, l.screen, show) } else { l.screen };
         let clamp_axis = |f: f32, s0: f32, slen: f32, v: f32| -> f32 {
             let e = (v - slen).max(0.0) / 2.0;
             let lo = s0 + v / 2.0 - e;
             let hi = s0 + slen - v / 2.0 + e;
             if lo > hi { s0 + slen / 2.0 } else { f.clamp(lo, hi) }
         };
-        let ccx = clamp_axis(fx, sx, sw, vw);
-        let ccy = clamp_axis(fy, sy, sh, vh);
+        // Center of the visible part (output px at zoom 1) and zoom.
+        let view = |f: &CameraFrame| -> (f32, f32, f32) {
+            let z = f.zoom.max(1.0) as f32;
+            let x = clamp_axis(sx + f.cx as f32 * sw, sx, sw, w / z);
+            let y = clamp_axis(sy + f.cy as f32 * sh, sy, sh, h / z);
+            (x, y, z)
+        };
+        let (ccx, ccy, z) = view(&inp.camera_frame);
         let map = |x: f32, y: f32| -> (f32, f32) { ((x - ccx) * z + w / 2.0, (y - ccy) * z + h / 2.0) };
         let map_rect = |x: f32, y: f32, rw: f32, rh: f32| -> [f32; 4] {
             let (ox, oy) = map(x, y);
             [ox, oy, rw * z, rh * z]
+        };
+        // The split layout zooms inside the screen's own frame, everything else zooms the whole picture.
+        let inner_uv = |f: &CameraFrame| -> [f32; 4] {
+            let half = 0.5 / f.zoom.max(1.0) as f32;
+            let (x, y) = ((f.cx as f32).clamp(half, 1.0 - half), (f.cy as f32).clamp(half, 1.0 - half));
+            [x - half, y - half, x + half, y + half]
+        };
+        let (srect, suv, suv_before) = if split.is_some() {
+            ([sx, sy, sw, sh], inner_uv(&inp.camera_frame), inner_uv(&inp.before))
+        } else {
+            let r = map_rect(sx, sy, sw, sh);
+            let (bx, by, bz) = view(&inp.before);
+            let back = |px: f32, py: f32| [((px - w / 2.0) / bz + bx - sx) / sw, ((py - h / 2.0) / bz + by - sy) / sh];
+            let (a, b) = (back(r[0], r[1]), back(r[0] + r[2], r[1] + r[3]));
+            (r, [0.0, 0.0, 1.0, 1.0], [a[0], a[1], b[0], b[1]])
+        };
+        // Recording position (0..1) to output px.
+        let on_screen = |x: f32, y: f32, uv: &[f32; 4]| -> (f32, f32) {
+            (srect[0] + (x - uv[0]) / (uv[2] - uv[0]) * srect[2], srect[1] + (y - uv[1]) / (uv[3] - uv[1]) * srect[3])
         };
 
         // ---- prepare mipmapped screen copy
@@ -451,7 +623,7 @@ impl Renderer {
         };
 
         // ---- background (scaled with the view so zooming feels physical)
-        let bg_rect = map_rect(0.0, 0.0, w, h);
+        let bg_rect = if split.is_some() { [0.0, 0.0, w, h] } else { map_rect(0.0, 0.0, w, h) };
         let mut bg = Bg::default();
         let mut bg_tex: Option<Texture> = None;
         let mut bg_uv = [0.0, 0.0, 1.0, 1.0];
@@ -499,16 +671,17 @@ impl Renderer {
         draw(&enc, &self.pipelines.background, &q, Some(bg_tex.as_ref().unwrap_or(&self.dummy)), Some(&bg));
 
         // ---- shadow
-        let srect = map_rect(sx, sy, sw, sh);
-        let radius = l.radius * z;
+        // Scale of things attached to the frame around the screen.
+        let fz = if split.is_some() { 1.0 } else { z };
+        let radius = l.radius * fz;
         if style.shadow > 0.01 {
-            let blur = (18.0 + 50.0 * style.shadow) * l.scale * z;
-            let off_y = 10.0 * style.shadow * l.scale * z;
+            let blur = (18.0 + 50.0 * style.shadow) * l.scale * fz;
+            let off_y = 10.0 * style.shadow * l.scale * fz;
             let pad = blur * 2.0;
             let q = Quad {
                 rect: [srect[0] - pad, srect[1] - pad + off_y, srect[2] + 2.0 * pad, srect[3] + 2.0 * pad],
                 color: [0.0, 0.0, 0.0, 0.25 + 0.5 * style.shadow],
-                params: [radius, blur, 0.0, 1.0],
+                params: [radius, blur, SQUIRCLE_EXPONENT, 1.0],
                 extra: [0.0, 0.0, srect[2], srect[3]],
                 viewport,
                 ..Default::default()
@@ -519,9 +692,10 @@ impl Renderer {
         // ---- screen
         let q = Quad {
             rect: srect,
-            params: [radius, 0.75, 0.0, 1.0],
-            uv: [0.0, 0.0, 1.0, 1.0],
-            extra: [style.inset, (1.5 * l.scale * z).max(1.0), 0.0, 0.0],
+            params: [radius, 0.75, SQUIRCLE_EXPONENT, 1.0],
+            uv: suv,
+            extra: [style.inset, (1.5 * l.scale * fz).max(1.0), l.content_corner * sw * z, 0.0],
+            extra2: suv_before,
             viewport,
             ..Default::default()
         };
@@ -529,12 +703,18 @@ impl Renderer {
 
         // ---- cursor
         if let Some(c) = inp.cursor.filter(|_| style.cursor.visible) {
-            let px = sx + c.x as f32 * sw;
-            let py = sy + c.y as f32 * sh;
-            let (ox, oy) = map(px, py);
+            if split.is_some() {
+                // Zoomed content must not spill over the camera.
+                let x0 = srect[0].clamp(0.0, w - 1.0) as usize;
+                let y0 = srect[1].clamp(0.0, h - 1.0) as usize;
+                let x1 = (srect[0] + srect[2]).ceil().min(w) as usize;
+                let y1 = (srect[1] + srect[3]).ceil().min(h) as usize;
+                enc.setScissorRect(MTLScissorRect { x: x0, y: y0, width: (x1 - x0).max(1), height: (y1 - y0).max(1) });
+            }
+            let (ox, oy) = on_screen(c.x as f32, c.y as f32, &suv);
             // click ripple
             if let Some((rx, ry, p)) = c.ripple {
-                let (rox, roy) = map(sx + rx as f32 * sw, sy + ry as f32 * sh);
+                let (rox, roy) = on_screen(rx as f32, ry as f32, &suv);
                 let ease = 1.0 - (1.0 - p).powi(3);
                 // Radius of the quad; the shader keeps a small rim for the soft edge.
                 let r = (14.0 + 34.0 * ease) * l.scale * z * style.cursor.size.max(0.5) * 0.8;
@@ -555,61 +735,72 @@ impl Renderer {
             let s = style.cursor.size * c.press_scale * content_scale * z;
             let cw = self.cursor_size.0 * s;
             let ch = self.cursor_size.1 * s;
+            // How far the pointer moved across the picture during the exposure.
+            let (mx, my) = match inp.cursor_before {
+                Some((bx, by)) => {
+                    let (px, py) = on_screen(bx as f32, by as f32, &suv_before);
+                    (ox - px, oy - py)
+                }
+                None => (0.0, 0.0),
+            };
+            let trail = if mx.hypot(my) > 3.0 { [mx, my] } else { [0.0, 0.0] };
+            let (gx, gy) = (trail[0].abs() / 2.0, trail[1].abs() / 2.0);
             let q = Quad {
-                rect: [ox - self.cursor_hotspot.0 * s, oy - self.cursor_hotspot.1 * s, cw, ch],
-                uv: [0.0, 0.0, 1.0, 1.0],
+                rect: [ox - self.cursor_hotspot.0 * s - gx, oy - self.cursor_hotspot.1 * s - gy, cw + 2.0 * gx, ch + 2.0 * gy],
+                uv: [-gx / cw, -gy / ch, 1.0 + gx / cw, 1.0 + gy / ch],
                 params: [0.0, 0.0, 0.0, c.opacity],
+                extra: [trail[0] / cw, trail[1] / ch, 0.0, 0.0],
                 viewport,
                 ..Default::default()
             };
             draw(&enc, &self.pipelines.sprite, &q, Some(&self.cursor_tex), None);
+            if split.is_some() {
+                enc.setScissorRect(MTLScissorRect { x: 0, y: 0, width: l.width as usize, height: l.height as usize });
+            }
         }
 
-        // ---- camera bubble (not affected by zoom)
+        // ---- camera (not affected by zoom)
         if let (Some((_, ct)), Some(cm)) = (&cam, &cam_mip) {
-            if style.camera.visible {
-                let short = w.min(h);
-                let size = style.camera.size.clamp(0.05, 0.6) * short;
-                let margin = 0.035 * short;
-                let (bx, by) = match style.camera.corner {
-                    Corner::TopLeft => (margin, margin),
-                    Corner::TopRight => (w - margin - size, margin),
-                    Corner::BottomLeft => (margin, h - margin - size),
-                    Corner::BottomRight => (w - margin - size, h - margin - size),
-                };
-                // center-crop camera to square
-                let cwf = ct.width() as f32;
-                let chf = ct.height() as f32;
-                let mut uv = if cwf > chf {
-                    let f = chf / cwf;
-                    [(1.0 - f) / 2.0, 0.0, (1.0 + f) / 2.0, 1.0]
-                } else {
-                    let f = cwf / chf;
-                    [0.0, (1.0 - f) / 2.0, 1.0, (1.0 + f) / 2.0]
-                };
-                if style.camera.mirror {
+            let cs = &style.camera;
+            let (cwf, chf) = (ct.width() as f32, ct.height() as f32);
+            let cutout = cs.layout == CameraLayout::Cutout;
+            let ((bx, by, bw, bh), corner) = match split {
+                Some(mut r) => {
+                    // Slide out while hiding.
+                    let away = (1.0 - show) * 0.15;
+                    if r.2 < w * 0.99 && r.3 > r.2 * 0.2 && l.screen.0 != r.0 {
+                        r.0 += r.2 * if cs.flip { -away } else { away };
+                    }
+                    let c = if cs.padded { camera_corner(cs.roundness.min(0.55), r.2.min(r.3)) } else { (0.0, 2.0) };
+                    (r, c)
+                }
+                None => {
+                    let shape = (cs.crop[2] - cs.crop[0]) * cwf / ((cs.crop[3] - cs.crop[1]) * chf).max(1.0);
+                    let r = floating_camera(cs, w, h, shape, inp.camera_frame.zoom as f32).rect;
+                    (r, if cutout { (0.0, 2.0) } else { camera_corner(cs.roundness, r.2.min(r.3)) })
+                }
+            };
+            if show > 0.001 {
+                let mut uv = camera_uv(cs.crop, cwf, chf, bw / bh, inp.face);
+                if cs.mirror {
                     uv.swap(0, 2);
                 }
-                let radius = match style.camera.shape {
-                    CameraShape::Circle => size / 2.0,
-                    CameraShape::RoundedRect => size * 0.18,
-                    CameraShape::Square => 0.0,
-                };
-                if style.camera.shadow > 0.01 {
+                if cs.shadow > 0.01 && !cutout && (split.is_none() || cs.padded) {
                     let blur = 30.0 * l.scale;
                     let pad = blur * 2.0;
                     let q = Quad {
-                        rect: [bx - pad, by - pad + 6.0 * l.scale, size + 2.0 * pad, size + 2.0 * pad],
-                        color: [0.0, 0.0, 0.0, 0.5 * style.camera.shadow],
-                        params: [radius, blur, 0.0, 1.0],
-                        extra: [0.0, 0.0, size, size],
+                        rect: [bx - pad, by - pad + 6.0 * l.scale, bw + 2.0 * pad, bh + 2.0 * pad],
+                        color: [0.0, 0.0, 0.0, 0.5 * cs.shadow],
+                        params: [corner.0, blur, corner.1, show],
+                        extra: [0.0, 0.0, bw, bh],
                         viewport,
                         ..Default::default()
                     };
                     draw(&enc, &self.pipelines.shadow, &q, None, None);
                 }
-                let q = Quad { rect: [bx, by, size, size], uv, params: [radius, 0.0, 0.0, 1.0], viewport, ..Default::default() };
-                draw(&enc, &self.pipelines.camera, &q, Some(cm), None);
+                let person = if cutout { inp.person.map(|m| self.mask_texture(m)).transpose()? } else { None };
+                let q = Quad { rect: [bx, by, bw, bh], uv, params: [corner.0, corner.1, 0.0, show], viewport, ..Default::default() };
+                self.draw_camera(&enc, &q, &Grade::new(cs, cs.look, person.is_some()), cm, person.as_ref());
             }
         }
 

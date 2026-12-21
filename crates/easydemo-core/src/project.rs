@@ -102,7 +102,9 @@ impl Project {
     pub fn load(dir: &Path) -> anyhow::Result<Self> {
         let path = dir.join(PROJECT_FILE);
         let data = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-        Ok(serde_json::from_slice(&data)?)
+        let mut v: serde_json::Value = serde_json::from_slice(&data)?;
+        upgrade_camera(&mut v);
+        Ok(serde_json::from_value(v)?)
     }
 
     pub fn save(&self, dir: &Path) -> anyhow::Result<()> {
@@ -111,6 +113,24 @@ impl Project {
         std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
         std::fs::rename(&tmp, dir.join(PROJECT_FILE))?;
         Ok(())
+    }
+}
+
+/// Early projects stored the camera as a corner and a shape name.
+fn upgrade_camera(v: &mut serde_json::Value) {
+    let Some(cam) = v.pointer_mut("/style/camera").and_then(|c| c.as_object_mut()) else { return };
+    if let Some(corner) = cam.remove("corner") {
+        let corner = corner.as_str().unwrap_or("bottom_right");
+        cam.entry("x").or_insert((corner.ends_with("right") as u8 as f64).into());
+        cam.entry("y").or_insert((corner.starts_with("bottom") as u8 as f64).into());
+    }
+    if let Some(shape) = cam.remove("shape") {
+        let r = match shape.as_str() {
+            Some("circle") => 1.0,
+            Some("square") => 0.0,
+            _ => 0.36,
+        };
+        cam.entry("roundness").or_insert(r.into());
     }
 }
 
@@ -155,4 +175,17 @@ impl ProjectPaths {
 pub fn default_library_dir() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     home.join("Movies").join("EasyDemo")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upgrades_old_camera_fields() {
+        let mut v = serde_json::json!({"style": {"camera": {"corner": "top_right", "shape": "circle", "size": 0.2}}});
+        upgrade_camera(&mut v);
+        let cam: crate::style::CameraStyle = serde_json::from_value(v["style"]["camera"].clone()).unwrap();
+        assert_eq!((cam.x, cam.y, cam.roundness, cam.size), (1.0, 0.0, 1.0, 0.2));
+    }
 }

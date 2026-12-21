@@ -35,6 +35,7 @@ impl ExportOptions {
 pub fn export(dir: &Path, project: &Project, opts: &ExportOptions, mut progress: impl FnMut(f32) -> bool) -> anyhow::Result<()> {
     let paths = ProjectPaths::new(dir);
     let mut composer = Composer::with_project(paths.clone(), project.clone())?;
+    composer.prepare()?;
     let layout = composer.layout(opts.height);
     let timeline = project.timeline.clone();
     let duration = timeline.output_duration();
@@ -217,6 +218,7 @@ pub fn mix_audio(paths: &ProjectPaths, project: &Project, timeline: &Timeline) -
 pub fn render_png(dir: &Path, project: &Project, t: f64, height: u32, out: &Path) -> anyhow::Result<()> {
     let paths = ProjectPaths::new(dir);
     let mut composer = Composer::with_project(paths, project.clone())?;
+    composer.prepare()?;
     let layout = composer.layout(height);
     let (_, s) = project.timeline.to_source(t).context("time out of range")?;
     let pb = crate::render::create_pixel_buffer(layout.width, layout.height)?;

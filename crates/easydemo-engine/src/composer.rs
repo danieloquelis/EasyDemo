@@ -5,12 +5,20 @@ use std::path::Path;
 use anyhow::Context as _;
 use easydemo_core::camera::CameraTrack;
 use easydemo_core::cursor::{CursorTrack, SmoothedCursor};
-use easydemo_core::layout::{OutputLayout, output_layout};
+use easydemo_core::layout::{SQUIRCLE_VS_ARC, OutputLayout, output_layout};
 use easydemo_core::project::{Project, ProjectPaths};
-use objc2_core_video::CVPixelBuffer;
+use easydemo_core::speech::Speech;
+use easydemo_core::style::{CameraLayout, ScreenMotion};
+use objc2::rc::Retained;
+use objc2_core_video::{CVPixelBuffer, CVPixelBufferGetHeight, CVPixelBufferGetWidth};
 
 use crate::media::reader::FrameCursor;
+use crate::media::pcm::{CHANNELS, SAMPLE_RATE};
 use crate::render::{FrameInputs, Renderer};
+use crate::vision::{FaceTrack, PersonMask};
+
+/// Motion blur exposure at full strength, in seconds.
+const EXPOSURE: f64 = 1.0 / 30.0;
 
 pub struct Composer {
     pub project: Project,
@@ -21,7 +29,13 @@ pub struct Composer {
     screen: FrameCursor,
     cam: Option<FrameCursor>,
     renderer: Renderer,
-    tracks_key: (String, u32),
+    tracks_key: (String, u32, ScreenMotion),
+    person: Option<PersonMask>,
+    /// Mask of the camera frame with this timestamp.
+    cam_size: Option<(u32, u32)>,
+    mask: Option<(f64, Retained<CVPixelBuffer>)>,
+    faces: Option<FaceTrack>,
+    speech: Option<Speech>,
 }
 
 unsafe impl Send for Composer {}
@@ -47,7 +61,12 @@ impl Composer {
             screen,
             cam,
             renderer,
-            tracks_key: (String::new(), 0),
+            tracks_key: (String::new(), 0, ScreenMotion::default()),
+            person: None,
+            cam_size: None,
+            mask: None,
+            faces: None,
+            speech: None,
         };
         c.refresh_tracks();
         Ok(c)
@@ -63,21 +82,94 @@ impl Composer {
         let key = (
             serde_json::to_string(&self.project.timeline.zooms).unwrap_or_default(),
             (self.project.style.cursor.smoothing * 1000.0) as u32,
+            self.project.style.screen_motion,
         );
         if key == self.tracks_key {
             return;
         }
         let dur = self.project.recording.duration;
         self.cursor = SmoothedCursor::new(&self.cursor_track, self.project.style.cursor.smoothing, dur);
-        self.camera_track = CameraTrack::compute(&self.project.timeline, &self.cursor);
+        self.camera_track = CameraTrack::compute(&self.project.timeline, &self.cursor, self.project.style.screen_motion);
         self.tracks_key = key;
     }
 
     pub fn layout(&self, height: u32) -> OutputLayout {
         let r = &self.project.recording;
-        let mut l = output_layout(r.width, r.height, &self.project.style, height);
-        l.radius = l.radius.max((r.corner_px / r.width.max(1) as f64) as f32 * l.screen.2);
+        let mut l = output_layout(r.width, r.height, &self.project.style, self.cam.is_some(), height);
+        let corner = (r.corner_px / r.width.max(1) as f64) as f32;
+        if l.split_camera.is_some() {
+            l.content_corner = corner;
+        } else {
+            // Cover the recorded window's own round corners.
+            l.radius = l.radius.max(corner * SQUIRCLE_VS_ARC * l.screen.2);
+        }
         l
+    }
+
+    pub fn has_camera(&self) -> bool {
+        self.cam.is_some()
+    }
+
+    /// Face tracking needs an analysis of the whole camera video first.
+    pub fn needs_faces(&self) -> bool {
+        self.project.style.camera.face_tracking && self.cam.is_some() && self.faces.is_none()
+    }
+
+    pub fn set_faces(&mut self, faces: FaceTrack) {
+        self.faces = Some(faces);
+    }
+
+    /// Finish any missing analysis now (for export).
+    pub fn prepare(&mut self) -> anyhow::Result<()> {
+        if self.needs_faces() {
+            self.faces = Some(FaceTrack::load_or_analyze(&self.paths.camera())?);
+        }
+        Ok(())
+    }
+
+    /// Camera picture at source time `s`, once per look and once without crop for the crop editor.
+    pub fn camera_thumbs(&mut self, s: f64, looks: &[Option<usize>], uv: [f32; 4], w: u32, h: u32) -> anyhow::Result<Vec<image::RgbaImage>> {
+        let t = (s - self.project.recording.camera_offset).max(0.0);
+        let frame = self.cam.as_mut().context("no camera")?.frame_at(t)?.context("no camera frame")?.clone();
+        self.renderer.camera_thumbs(&frame.buffer, &self.project.style.camera, looks, uv, w, h)
+    }
+
+    /// Pixel size of the camera video, known once a frame has been drawn.
+    pub fn camera_size(&self) -> Option<(u32, u32)> {
+        self.cam_size
+    }
+
+    /// Screen zoom at source time `s`.
+    pub fn zoom_at(&self, s: f64) -> f64 {
+        self.camera_track.at(s).zoom
+    }
+
+    /// 0..1, below 1 while the camera hides during silence.
+    pub fn camera_visibility(&mut self, s: f64) -> f32 {
+        if !self.project.style.camera.hide_in_silence || !self.project.recording.has_mic {
+            return 1.0;
+        }
+        let path = self.paths.mic();
+        self.speech
+            .get_or_insert_with(|| {
+                let pcm = crate::media::reader::read_audio_pcm(&path).unwrap_or_default();
+                Speech::new(&pcm, CHANNELS, SAMPLE_RATE)
+            })
+            .visibility(s)
+    }
+
+    /// The person's outline, computed once per camera frame.
+    fn person_mask(&mut self, pts: f64, frame: &CVPixelBuffer) -> Option<Retained<CVPixelBuffer>> {
+        if self.mask.as_ref().is_none_or(|(p, _)| *p != pts) {
+            match objc2::rc::autoreleasepool(|_| self.person.get_or_insert_default().mask(frame)) {
+                Ok(m) => self.mask = Some((pts, m)),
+                Err(e) => {
+                    log::warn!("{e:#}");
+                    return None;
+                }
+            }
+        }
+        self.mask.as_ref().map(|(_, m)| m.clone())
     }
 
     pub fn cursor(&self) -> &SmoothedCursor {
@@ -111,14 +203,32 @@ impl Composer {
             Some(c) if style.camera.visible => c.frame_at((s - cam_offset).max(0.0)).ok().flatten().cloned(),
             _ => None,
         };
+        if let Some(f) = &cam_frame {
+            self.cam_size = Some((CVPixelBufferGetWidth(&f.buffer) as u32, CVPixelBufferGetHeight(&f.buffer) as u32));
+        }
+        let person = match &cam_frame {
+            Some(f) if style.camera.layout == CameraLayout::Cutout => self.person_mask(f.pts, &f.buffer),
+            _ => None,
+        };
+        let face = match &self.faces {
+            Some(f) if style.camera.face_tracking => f.at((s - cam_offset).max(0.0)),
+            _ => None,
+        };
+        let camera_visibility = self.camera_visibility(s);
+        let earlier = (s - EXPOSURE * style.motion_blur.clamp(0.0, 1.0) as f64).max(0.0);
         let frame = self.screen.frame_at(s)?.context("no video frame")?.clone();
         let inputs = FrameInputs {
             screen: &frame.buffer,
             camera: cam_frame.as_ref().map(|f| &*f.buffer),
             style: &style,
             layout,
+            person: person.as_deref(),
+            face,
+            camera_visibility,
             camera_frame,
+            before: self.camera_track.at(earlier),
             cursor,
+            cursor_before: self.cursor.position(earlier),
         };
         if yuv { self.renderer.render_yuv(&inputs, target) } else { self.renderer.render(&inputs, target) }
     }

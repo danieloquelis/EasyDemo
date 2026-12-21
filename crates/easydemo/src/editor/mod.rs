@@ -1,5 +1,6 @@
 //! Editor window: preview, inspector, timeline and export.
 
+mod camera_ui;
 mod export_sheet;
 mod inspector;
 mod timeline_view;
@@ -24,7 +25,7 @@ use objc2_core_video::CVPixelBuffer;
 
 use crate::icons::{Icon, icon};
 use crate::theme::*;
-use crate::widgets::{Handler, segmented};
+use crate::widgets::Handler;
 
 pub use export_sheet::ExportState;
 
@@ -62,7 +63,9 @@ pub fn debug_action(cmd: &str, cx: &mut App) {
             "tab" => {
                 this.tab = match arg {
                     "cursor" => Tab::Cursor,
+                    "layout" => Tab::Layout,
                     "camera" => Tab::Camera,
+                    "animation" => Tab::Animation,
                     "audio" => Tab::Audio,
                     _ => Tab::Background,
                 }
@@ -100,8 +103,12 @@ pub fn debug_action(cmd: &str, cx: &mut App) {
 pub enum Tab {
     Background,
     Cursor,
+    /// How camera and screen are arranged.
+    Layout,
+    /// The camera picture itself.
     Camera,
     Audio,
+    Animation,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -119,6 +126,13 @@ impl Quality {
             Quality::High => 1440,
         }
     }
+}
+
+/// Open drop-down above the preview.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Menu {
+    Aspect,
+    Quality,
 }
 
 /// An in-progress drag on the timeline.
@@ -158,6 +172,8 @@ pub struct Editor {
     trim_scale: Option<f64>,
     pub timeline_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub manual_dot_bounds: Rc<Cell<Bounds<Pixels>>>,
+    camera_ui: camera_ui::CameraUi,
+    menu: Option<Menu>,
     focus: FocusHandle,
     focused_once: bool,
     audio: easydemo_engine::preview_audio::PreviewAudio,
@@ -227,7 +243,7 @@ impl Editor {
             async {}
         })
         .detach();
-        Self {
+        let mut this = Self {
             dir,
             project,
             composer,
@@ -251,10 +267,14 @@ impl Editor {
             trim_scale: None,
             timeline_bounds: Rc::new(Cell::new(Bounds::default())),
             manual_dot_bounds: Rc::new(Cell::new(Bounds::default())),
+            camera_ui: Default::default(),
+            menu: None,
             focus: cx.focus_handle(),
             focused_once: false,
             audio: easydemo_engine::preview_audio::PreviewAudio::new(&audio_dir),
-        }
+        };
+        this.load_faces(cx);
+        this
     }
 
     pub fn duration(&self) -> f64 {
@@ -286,7 +306,8 @@ impl Editor {
     /// Apply an undoable edit. Rapid edits with the same key (e.g. slider drags) coalesce into one step.
     pub fn edit(&mut self, key: &'static str, cx: &mut Context<Self>, f: impl FnOnce(&mut Project)) {
         let now = Instant::now();
-        let coalesce = matches!(self.last_edit, Some((t, k)) if k == key && now - t < Duration::from_millis(600));
+        let coalesce = matches!(self.last_edit, Some((t, k)) if k == key
+            && (now - t < Duration::from_millis(600) || self.drag.is_some() || self.camera_ui.drag.is_some()));
         if !coalesce {
             self.undo.push((self.project.style.clone(), self.project.timeline.clone()));
             if self.undo.len() > 200 {
@@ -528,11 +549,15 @@ impl Editor {
             "w" if cmd => window.remove_window(),
             _ => return,
         }
+        self.menu = None;
         cx.stop_propagation();
         cx.notify();
     }
 
     fn on_drag_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.camera_drag_move(ev, cx) {
+            return;
+        }
         let Some(drag) = self.drag else { return };
         if !ev.dragging() {
             self.drag = None;
@@ -665,6 +690,12 @@ impl Editor {
             )
     }
 
+    fn close_menu(&mut self, _: &gpui::MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     fn render_preview(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         self.ensure_frame();
         let aspect = self.project.style.aspect;
@@ -675,13 +706,6 @@ impl Editor {
             AspectRatio::Square,
             AspectRatio::Classic4x3,
         ];
-        let labels: Vec<&'static str> = aspects.iter().map(|a| a.label()).collect();
-        let aspect_idx = aspects.iter().position(|a| *a == aspect).unwrap_or(0);
-        let q_idx = match self.quality {
-            Quality::Low => 0,
-            Quality::Standard => 1,
-            Quality::High => 2,
-        };
         let frame = self.buffers.get(self.current).cloned();
         let content = match (&self.error, frame) {
             (Some(err), _) => div()
@@ -695,45 +719,120 @@ impl Editor {
             (None, Some(buf)) => surface(buf).object_fit(ObjectFit::Contain).size_full().into_any_element(),
             (None, None) => div().into_any_element(),
         };
+        let content = self.camera_overlay(content, cx);
+        let quality_name = |q: Quality| match q {
+            Quality::Low => "Low",
+            Quality::Standard => "Medium",
+            Quality::High => "High",
+        };
+        let aspect_items = aspects.map(|a| {
+            menu_item(a.label(), a == aspect).on_click(cx.listener(move |this, _, _, cx| {
+                this.menu = None;
+                this.edit("aspect", cx, |p| p.style.aspect = a);
+            }))
+        });
+        let quality = self.quality;
+        let quality_items = [Quality::High, Quality::Standard, Quality::Low].map(|q| {
+            menu_item(quality_name(q), q == quality).on_click(cx.listener(move |this, _, _, cx| {
+                this.menu = None;
+                this.quality = q;
+                this.frame_dirty = true;
+                cx.notify();
+            }))
+        });
+        let open = self.menu;
         div()
             .flex_1()
             .min_h(px(200.))
+            .min_w(px(0.))
             .flex()
             .flex_col()
-            .child(div().flex_1().min_h(px(100.)).p(px(24.)).child(content))
             .child(
                 div()
                     .h(px(46.))
                     .flex_none()
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .gap(px(14.))
-                    .child(icon(Icon::Layout).size(px(16.)).text_color(c(TEXT_DIM)))
-                    .child(div().w(px(330.)).child(segmented(
-                        "aspect",
-                        &labels,
-                        aspect_idx,
-                        Self::handler(cx, move |this, i: usize, cx| {
-                            this.edit("aspect", cx, |p| p.style.aspect = aspects[i]);
-                        }),
-                        false,
-                    )))
-                    .child(div().w(px(14.)))
-                    .child(div().text_size(px(12.)).text_color(c(TEXT_DIM)).child("Preview"))
-                    .child(div().w(px(200.)).child(segmented(
-                        "quality",
-                        &["Low", "Medium", "High"],
-                        q_idx,
-                        Self::handler(cx, |this, i: usize, cx| {
-                            this.quality = [Quality::Low, Quality::Standard, Quality::High][i];
-                            this.frame_dirty = true;
-                            cx.notify();
-                        }),
-                        false,
-                    ))),
+                    .justify_between()
+                    .px(px(24.))
+                    .child(
+                        div()
+                            .relative()
+                            .child(menu_button("menu-aspect", Icon::Layout, "Frame", aspect.label()).on_click(cx.listener(|this, _, _, cx| {
+                                this.menu = Some(Menu::Aspect);
+                                cx.notify();
+                            })))
+                            .when(open == Some(Menu::Aspect), |d| {
+                                d.child(gpui::deferred(menu_list(false).children(aspect_items).on_mouse_down_out(cx.listener(Self::close_menu))))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .child(menu_button("menu-quality", Icon::Sparkles, "Preview quality", quality_name(quality)).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.menu = Some(Menu::Quality);
+                                    cx.notify();
+                                }),
+                            ))
+                            .when(open == Some(Menu::Quality), |d| {
+                                d.child(gpui::deferred(menu_list(true).children(quality_items).on_mouse_down_out(cx.listener(Self::close_menu))))
+                            }),
+                    ),
             )
+            .child(div().flex_1().min_h(px(100.)).px(px(24.)).pb(px(16.)).child(content))
     }
+}
+
+fn menu_button(id: &'static str, i: Icon, label: &'static str, value: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(7.))
+        .h(px(32.))
+        .px(px(10.))
+        .rounded(px(8.))
+        .cursor_pointer()
+        .hover(|s| s.bg(white(0.07)))
+        .child(icon(i).size(px(16.)).text_color(c(TEXT)))
+        .child(div().text_size(px(13.)).child(label))
+        .child(div().text_size(px(13.)).text_color(c(TEXT_DIM)).child(value))
+        .child(icon(Icon::ChevronDown).size(px(14.)).text_color(c(TEXT_DIM)))
+}
+
+fn menu_list(right: bool) -> gpui::Div {
+    div()
+        .absolute()
+        .top(px(36.))
+        .when(right, |d| d.right_0())
+        .when(!right, |d| d.left_0())
+        .w(px(180.))
+        .p(px(5.))
+        .rounded(px(11.))
+        .bg(c(0x222226))
+        .border_1()
+        .border_color(white(0.1))
+        .shadow_lg()
+        .occlude()
+        .flex()
+        .flex_col()
+}
+
+fn menu_item(label: &'static str, active: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(label)
+        .flex()
+        .items_center()
+        .justify_between()
+        .h(px(30.))
+        .px(px(10.))
+        .rounded(px(7.))
+        .cursor_pointer()
+        .text_size(px(13.))
+        .hover(|s| s.bg(c(PURPLE)))
+        .child(label)
+        .when(active, |d| d.child(icon(Icon::Check).size(px(14.)).text_color(c(TEXT))))
 }
 
 fn top_icon(id: &'static str, i: Icon, enabled: bool) -> gpui::Stateful<gpui::Div> {
@@ -765,6 +864,10 @@ impl Render for Editor {
         let tl_bounds = self.timeline_bounds.clone();
         let topbar = self.render_topbar(cx);
         let preview = self.render_preview(cx);
+        for old in self.camera_ui.stale.drain(..) {
+            let _ = window.drop_image(old);
+        }
+        let rail = inspector::rail(self, cx);
         let inspector = inspector::render(self, cx);
         let timeline = timeline_view::render(self, cx);
         let sheet = export_sheet::render(self, cx);
@@ -777,6 +880,7 @@ impl Render for Editor {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.end_camera_drag(cx);
                     if this.drag.take().is_some() {
                         this.trim_scale = None;
                         cx.notify();
@@ -797,6 +901,7 @@ impl Render for Editor {
                     .min_h(px(200.))
                     .flex()
                     .child(preview)
+                    .child(rail)
                     .child(inspector),
             )
             .child(timeline)

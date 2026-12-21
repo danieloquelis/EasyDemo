@@ -11,3 +11,4 @@ pub mod composer;
 pub mod export;
 pub mod preview_audio;
 pub mod synth;
+pub mod vision;

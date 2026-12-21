@@ -10,6 +10,7 @@ easydemo-engine = { path = "../easydemo-engine" }
 gpui.workspace = true
 gpui_platform.workspace = true
 anyhow.workspace = true
+image = { version = "0.25", default-features = false }
 log.workspace = true
 env_logger.workspace = true
 serde_json.workspace = true

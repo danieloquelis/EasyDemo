@@ -51,6 +51,10 @@ pub enum Icon {
     Shuffle,
     Target,
     Wand,
+    CameraLayout,
+    PersonFrame,
+    Motion,
+    Speed,
 }
 
 impl Icon {
@@ -103,6 +107,10 @@ impl Icon {
             Icon::Shuffle => r##"<path d="M16.5 4.5l3 3-3 3M3.5 7.5h4.2c1.7 0 3.2.9 4.1 2.3l.6 1M19.5 7.5h-3.8a4.8 4.8 0 0 0-4.1 2.3l-2.2 3.6a4.8 4.8 0 0 1-4.1 2.3H3.5M16.5 13.5l3 3-3 3M19.5 16.5h-3.8a4.8 4.8 0 0 1-3.6-1.6"/>"##,
             Icon::Target => r##"<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>"##,
             Icon::Wand => r##"<path d="M4 20L15.5 8.5M14 4v3M12.5 5.5h3M19 9.5v3M17.5 11h3M17.5 3.5l1 1"/>"##,
+            Icon::CameraLayout => r##"<path d="M12 18.5H5A2.5 2.5 0 0 1 2.5 16V7A2.5 2.5 0 0 1 5 4.5h12A2.5 2.5 0 0 1 19.500 7v3"/><circle cx="18" cy="14.500" r="1.800" fill="#fff"/><path d="M14.500 20.500a3.500 3 0 0 1 7 0z" fill="#fff"/>"##,
+            Icon::PersonFrame => r##"<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="10" r="2" fill="#fff"/><path d="M8 16.200a4 3.200 0 0 1 8 0z" fill="#fff"/>"##,
+            Icon::Motion => r##"<circle cx="5.500" cy="5.500" r="2"/><circle cx="18.500" cy="18.500" r="2"/><path d="M7.500 5.500h5a4 4 0 0 1 1 7.800l-3 1a2.200 2.200 0 0 0 .6 4.200h5.400"/>"##,
+            Icon::Speed => r##"<path d="M3 7h6M2 12h5M3 17h6"/><path d="M10.500 4.500v13l3.500-3.200 2.200 4.700 2.200-1-2.200-4.700h4.600z" fill="#fff"/>"##,
         }
     }
 
@@ -113,7 +121,7 @@ impl Icon {
         Icon::Play, Icon::Restart, Icon::Trash, Icon::Scissors, Icon::ZoomIn, Icon::ZoomOut, Icon::Cursor,
         Icon::Image, Icon::Undo, Icon::Redo, Icon::Export, Icon::Sparkles, Icon::Background, Icon::Speaker,
         Icon::Plus, Icon::SkipBack, Icon::SkipForward, Icon::Crop, Icon::Layout, Icon::Star, Icon::Shuffle,
-        Icon::Target, Icon::Wand,
+        Icon::Target, Icon::Wand, Icon::CameraLayout, Icon::PersonFrame, Icon::Motion, Icon::Speed,
     ];
 }
 

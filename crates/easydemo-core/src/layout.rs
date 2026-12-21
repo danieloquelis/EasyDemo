@@ -1,15 +1,26 @@
-//! Output geometry: where the screen sits inside the output frame.
+//! Output geometry: where the screen and the camera sit inside the output frame.
+//!
+//! The renderer and the editor's drag handles share this code, so what you grab is what you see.
 
-use crate::style::EditStyle;
+use crate::style::{CameraLayout, CameraStyle, EditStyle, SplitRatio};
+
+/// x, y, w, h in output pixels.
+pub type RectF = (f32, f32, f32, f32);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OutputLayout {
     pub width: u32,
     pub height: u32,
-    /// Screen rect inside the output (pixels): x, y, w, h.
-    pub screen: (f32, f32, f32, f32),
+    /// Screen rect inside the output.
+    pub screen: RectF,
+    /// Camera rect, only in the split layout.
+    pub split_camera: Option<RectF>,
+    /// Where the screen goes when a split camera is hidden.
+    pub screen_alone: RectF,
     /// Corner radius in output pixels.
     pub radius: f32,
+    /// Radius of the recorded window's own corners, relative to the screen width.
+    pub content_corner: f32,
     /// Output pixels per reference (1080p) pixel.
     pub scale: f32,
 }
@@ -17,18 +28,36 @@ pub struct OutputLayout {
 /// Standard output heights offered at export.
 pub const EXPORT_HEIGHTS: [u32; 4] = [720, 1080, 1440, 2160];
 
+/// Corners are superellipses ("squircles"): exponent, and how much larger the corner must be to look
+/// as round as (or fully cover) a circular corner.
+pub const SQUIRCLE_EXPONENT: f32 = 3.2;
+pub const SQUIRCLE_VS_ARC: f32 = 1.5;
+
+/// Width of the split camera relative to the height, for [`SplitRatio::Auto`].
+const SPLIT_CAMERA_ASPECT: f64 = 9.0 / 16.0;
+/// Distance of the overlay from the frame edge, relative to the shorter side.
+const CAMERA_MARGIN: f32 = 0.035;
+
+fn fit(aspect: f64, x: f64, y: f64, w: f64, h: f64) -> RectF {
+    let (fw, fh) = if w / h > aspect { (h * aspect, h) } else { (w, w / aspect) };
+    ((x + (w - fw) / 2.0) as f32, (y + (h - fh) / 2.0) as f32, fw as f32, fh as f32)
+}
+
 /// Compute output size for a recording of `src_w`×`src_h` rendered at `target_height`.
-pub fn output_layout(src_w: u32, src_h: u32, style: &EditStyle, target_height: u32) -> OutputLayout {
+/// `has_camera` is false when there is no camera picture to place.
+pub fn output_layout(src_w: u32, src_h: u32, style: &EditStyle, has_camera: bool, target_height: u32) -> OutputLayout {
     let src_aspect = src_w.max(1) as f64 / src_h.max(1) as f64;
-    let pad = style.padding.clamp(0.0, 0.45) as f64;
+    let cam = &style.camera;
+    let split = has_camera && cam.visible && cam.layout == CameraLayout::Split;
+    let pad = if split && !cam.padded { 0.0 } else { style.padding.clamp(0.0, 0.45) as f64 };
 
     // Aspect of the full output.
     let out_aspect = style.aspect.ratio().unwrap_or_else(|| {
         // Auto: keep the recording's aspect; padding is applied equally on all sides, so the
         // frame aspect shifts slightly toward square. Use the padded box aspect.
-        let w = src_aspect * (1.0 - 2.0 * pad) + 2.0 * pad;
-        let h = 1.0;
-        w / h
+        let inner = if split { src_aspect + SPLIT_CAMERA_ASPECT } else { src_aspect };
+        let gap = if split { pad } else { 0.0 };
+        inner * (1.0 - 2.0 * pad) + 2.0 * pad + gap
     });
 
     let mut height = target_height as f64;
@@ -41,20 +70,149 @@ pub fn output_layout(src_w: u32, src_h: u32, style: &EditStyle, target_height: u
     let width = even(width as u32);
     let height = even(height as u32);
 
-    let short = width.min(height) as f64;
-    let margin = short * pad;
-    let avail_w = width as f64 - 2.0 * margin;
-    let avail_h = height as f64 - 2.0 * margin;
-    let (sw, sh) = if avail_w / avail_h > src_aspect {
-        (avail_h * src_aspect, avail_h)
+    let margin = width.min(height) as f64 * pad;
+    let (aw, ah) = (width as f64 - 2.0 * margin, height as f64 - 2.0 * margin);
+    let alone = fit(src_aspect, margin, margin, aw, ah);
+    let (screen, split_camera) = if split {
+        let (s, c) = split_rects(src_aspect, cam, margin, aw, ah);
+        (s, Some(c))
     } else {
-        (avail_w, avail_w / src_aspect)
+        (alone, None)
     };
-    let sx = (width as f64 - sw) / 2.0;
-    let sy = (height as f64 - sh) / 2.0;
     let scale = height as f32 / 1080.0;
-    let radius = (style.corner_radius * scale).min((sw.min(sh) / 2.0) as f32);
-    OutputLayout { width, height, screen: (sx as f32, sy as f32, sw as f32, sh as f32), radius, scale }
+    let corner = if split && !cam.padded { 0.0 } else { style.corner_radius };
+    let radius = (corner * SQUIRCLE_VS_ARC * scale).min(screen.2.min(screen.3) / 2.0);
+    OutputLayout { width, height, screen, split_camera, screen_alone: alone, radius, content_corner: 0.0, scale }
+}
+
+fn split_rects(src_aspect: f64, cam: &CameraStyle, margin: f64, aw: f64, ah: f64) -> (RectF, RectF) {
+    // Tall frames stack the two pictures.
+    let stacked = aw < ah;
+    let gap = margin;
+    let (long, short) = if stacked { (ah - gap, aw) } else { (aw - gap, ah) };
+    let cam_len = match cam.split {
+        SplitRatio::Half => long / 2.0,
+        SplitRatio::TwoThirds => long / 3.0,
+        // Whatever the screen leaves free, within reason.
+        SplitRatio::Auto => {
+            let screen = if stacked { short / src_aspect } else { short * src_aspect };
+            (long - screen).clamp(long * 0.2, long * 0.6)
+        }
+    };
+    let screen_len = long - cam_len;
+    let (screen_at, cam_at) = if cam.flip { (cam_len + gap, 0.0) } else { (0.0, screen_len + gap) };
+    if stacked {
+        let c = (margin as f32, (margin + cam_at) as f32, aw as f32, cam_len as f32);
+        (fit(src_aspect, margin, margin + screen_at, aw, screen_len), c)
+    } else {
+        let c = ((margin + cam_at) as f32, margin as f32, cam_len as f32, ah as f32);
+        (fit(src_aspect, margin + screen_at, margin, screen_len, ah), c)
+    }
+}
+
+const CUTOUT_OVERHANG: f32 = 0.35;
+
+/// Lowest and highest position of a picture of length `c` in a frame of length `len`.
+fn travel(len: f32, c: f32, margin: f32) -> (f32, f32) {
+    let (a, b) = (margin.min(0.0), len - c - margin.min(0.0));
+    (a.min(b), b.max(a))
+}
+
+/// Placement of a floating camera (overlay or cutout).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FloatingCamera {
+    pub rect: RectF,
+    margin: (f32, f32),
+    frame: (f32, f32),
+    cutout: bool,
+    shrink: f32,
+}
+
+/// `zoom` is the current screen zoom, `cam_aspect` the aspect of the visible camera picture.
+pub fn floating_camera(cam: &CameraStyle, w: f32, h: f32, cam_aspect: f32, zoom: f32) -> FloatingCamera {
+    let short = w.min(h);
+    let cutout = cam.layout == CameraLayout::Cutout;
+    let t = ((zoom - 1.0) / 0.6).clamp(0.0, 1.0);
+    let shrink = 1.0 + (cam.zoom_size - 1.0) * t * t * (3.0 - 2.0 * t);
+    let (px, py, size) = if cutout { (cam.cutout_x, cam.cutout_y, cam.cutout_size) } else { (cam.x, cam.y, cam.size) };
+    let size = size.clamp(0.05, 1.0) * shrink * short;
+    let (cw, ch) = if cutout {
+        // The person stands on the bottom edge, so the picture keeps its own shape.
+        (size * cam_aspect, size)
+    } else {
+        // Same area for every aspect.
+        let a = cam.aspect.ratio().sqrt();
+        (size * a, size / a)
+    };
+    let k = if cutout { (h / ch).min(1.0) } else { (w / cw).min(h / ch).min(1.0) };
+    let (cw, ch) = (cw * k, ch * k);
+    // The person rarely fills the picture's width, so a cutout may hang over the sides.
+    let margin = if cutout { (-CUTOUT_OVERHANG * cw, 0.0) } else { (CAMERA_MARGIN * short, CAMERA_MARGIN * short) };
+    let place = |p: f32, len: f32, c: f32, m: f32| {
+        let (lo, hi) = travel(len, c, m);
+        (m + p * (len - c - 2.0 * m)).clamp(lo, hi)
+    };
+    let rect = (place(px, w, cw, margin.0), place(py, h, ch, margin.1), cw, ch);
+    FloatingCamera { rect, margin, frame: (w, h), cutout, shrink }
+}
+
+impl FloatingCamera {
+    /// Write the position so the picture's top-left corner is at `x`, `y`.
+    pub fn move_to(&self, cam: &mut CameraStyle, x: f32, y: f32) {
+        let back = |v: f32, len: f32, c: f32, m: f32| {
+            let (lo, hi) = travel(len, c, m);
+            let v = v.clamp(lo, hi);
+            let room = len - c - 2.0 * m;
+            if room.abs() < 1.0 { 0.5 } else { (v - m) / room }
+        };
+        let px = back(x, self.frame.0, self.rect.2, self.margin.0);
+        let py = back(y, self.frame.1, self.rect.3, self.margin.1);
+        if self.cutout {
+            (cam.cutout_x, cam.cutout_y) = (px, py);
+        } else {
+            (cam.x, cam.y) = (px, py);
+        }
+    }
+
+    /// Scale the picture by `k`, keeping it where it is as far as possible.
+    pub fn resize(&self, cam: &mut CameraStyle, k: f32) {
+        let short = self.frame.0.min(self.frame.1);
+        let a = if self.cutout { 1.0 } else { cam.aspect.ratio().sqrt() };
+        let now = self.rect.3 * a / short / self.shrink.max(0.01);
+        let new = (now * k).clamp(0.08, 1.0);
+        if self.cutout { cam.cutout_size = new } else { cam.size = new }
+    }
+
+    /// Positions that attract the picture while dragging: margins, center and the frame edge.
+    pub fn snap(&self, x: f32, y: f32, distance: f32) -> (f32, f32) {
+        let near = |v: f32, len: f32, c: f32, m: f32| {
+            let stops = [m, (len - c) / 2.0, len - c - m, m.min(0.0), len - c - m.min(0.0)];
+            stops.into_iter().filter(|s| (s - v).abs() < distance).min_by(|a, b| (a - v).abs().total_cmp(&(b - v).abs())).unwrap_or(v)
+        };
+        (near(x, self.frame.0, self.rect.2, self.margin.0), near(y, self.frame.1, self.rect.3, self.margin.1))
+    }
+}
+
+/// Part of the camera picture (left, top, right, bottom in 0..1) that fills a box of aspect
+/// `box_aspect`. `face` is the face center and height in 0..1 of the full picture.
+pub fn camera_uv(crop: [f32; 4], cam_w: f32, cam_h: f32, box_aspect: f32, face: Option<(f32, f32, f32)>) -> [f32; 4] {
+    let (l, t) = (crop[0].clamp(0.0, 0.95), crop[1].clamp(0.0, 0.95));
+    let (r, b) = (crop[2].clamp(l + 0.05, 1.0), crop[3].clamp(t + 0.05, 1.0));
+    let (w, h) = (r - l, b - t);
+    let aspect = (w * cam_w) / (h * cam_h);
+    let (mut uw, mut uh) = if aspect > box_aspect { (w * box_aspect / aspect, h) } else { (w, h * aspect / box_aspect) };
+    let (mut cx, mut cy) = (l + w / 2.0, t + h / 2.0);
+    if let Some((fx, fy, fh)) = face {
+        // Bring the face to a comfortable size, but don't enlarge more than 1.8 times.
+        let k = (fh / 0.42 / uh).clamp(1.0 / 1.8, 1.0);
+        uw *= k;
+        uh *= k;
+        // Eyes a little above the middle.
+        (cx, cy) = (fx, fy + uh * 0.06);
+    }
+    let cx = cx.clamp(l + uw / 2.0, (r - uw / 2.0).max(l + uw / 2.0));
+    let cy = cy.clamp(t + uh / 2.0, (b - uh / 2.0).max(t + uh / 2.0));
+    [cx - uw / 2.0, cy - uh / 2.0, cx + uw / 2.0, cy + uh / 2.0]
 }
 
 fn even(v: u32) -> u32 {
@@ -64,13 +222,17 @@ fn even(v: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::style::AspectRatio;
+    use crate::style::{AspectRatio, CameraAspect};
+
+    fn inside(r: RectF, l: &OutputLayout) -> bool {
+        r.0 >= -0.5 && r.1 >= -0.5 && r.0 + r.2 <= l.width as f32 + 0.5 && r.1 + r.3 <= l.height as f32 + 0.5
+    }
 
     #[test]
     fn auto_layout_no_padding_matches_source() {
         let mut st = EditStyle::default();
         st.padding = 0.0;
-        let l = output_layout(1920, 1080, &st, 1080);
+        let l = output_layout(1920, 1080, &st, false, 1080);
         assert_eq!((l.width, l.height), (1920, 1080));
         assert_eq!(l.screen, (0.0, 0.0, 1920.0, 1080.0));
     }
@@ -80,11 +242,90 @@ mod tests {
         let mut st = EditStyle::default();
         st.aspect = AspectRatio::Square;
         st.padding = 0.1;
-        let l = output_layout(1600, 900, &st, 1080);
+        let l = output_layout(1600, 900, &st, false, 1080);
         assert_eq!((l.width, l.height), (1080, 1080));
         let (x, y, w, h) = l.screen;
         assert!((x - 108.0).abs() < 0.5);
         assert!((w - 864.0).abs() < 0.5);
         assert!((y + h / 2.0 - 540.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn split_never_overlaps_and_keeps_screen_shape() {
+        for aspect in AspectRatio::ALL {
+            for split in [SplitRatio::Auto, SplitRatio::Half, SplitRatio::TwoThirds] {
+                for (flip, padded) in [(false, false), (true, false), (false, true), (true, true)] {
+                    for (sw, sh) in [(3456, 2038), (460, 816)] {
+                        let mut st = EditStyle { aspect, ..Default::default() };
+                        st.camera = CameraStyle { layout: CameraLayout::Split, split, flip, padded, ..Default::default() };
+                        let l = output_layout(sw, sh, &st, true, 1080);
+                        let (s, c) = (l.screen, l.split_camera.unwrap());
+                        assert!(inside(s, &l) && inside(c, &l), "{st:?} {l:?}");
+                        let apart = s.0 + s.2 <= c.0 + 0.5 || c.0 + c.2 <= s.0 + 0.5 || s.1 + s.3 <= c.1 + 0.5 || c.1 + c.3 <= s.1 + 0.5;
+                        assert!(apart, "overlap: {l:?}");
+                        assert!((s.2 / s.3 - sw as f32 / sh as f32).abs() < 0.02, "{l:?}");
+                        assert!(c.2 > 50.0 && c.3 > 50.0, "{l:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hidden_camera_uses_the_plain_layout() {
+        let mut st = EditStyle::default();
+        let plain = output_layout(1600, 900, &st, true, 1080);
+        st.camera.layout = CameraLayout::Split;
+        st.camera.visible = false;
+        assert_eq!(output_layout(1600, 900, &st, true, 1080), plain);
+        st.camera.visible = true;
+        assert_eq!(output_layout(1600, 900, &st, false, 1080), plain);
+    }
+
+    #[test]
+    fn dragging_puts_the_camera_where_it_is_dropped() {
+        for layout in [CameraLayout::Overlay, CameraLayout::Cutout] {
+            for aspect in CameraAspect::ALL {
+                for zoom in [1.0, 2.0] {
+                    let mut cam = CameraStyle { layout, aspect, ..Default::default() };
+                    let f = floating_camera(&cam, 1920.0, 1080.0, 1.5, zoom);
+                    for (x, y) in [(0.0, 0.0), (333.0, 217.0), (900.0, 400.0)] {
+                        f.move_to(&mut cam, x, y);
+                        let r = floating_camera(&cam, 1920.0, 1080.0, 1.5, zoom).rect;
+                        assert!((r.0 - x).abs() < 0.5 && (r.1 - y).abs() < 0.5, "{r:?} vs {x},{y}");
+                    }
+                    // Far outside stays in the frame.
+                    f.move_to(&mut cam, 5000.0, -500.0);
+                    let r = floating_camera(&cam, 1920.0, 1080.0, 1.5, zoom).rect;
+                    let over = if layout == CameraLayout::Cutout { CUTOUT_OVERHANG * r.2 } else { 0.0 };
+                    assert!((r.0 + r.2 - over - 1920.0).abs() < 0.5 && r.1.abs() < 0.5, "{r:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn resizing_scales_by_the_factor() {
+        for aspect in CameraAspect::ALL {
+            let mut cam = CameraStyle { aspect, size: 0.3, ..Default::default() };
+            let f = floating_camera(&cam, 1920.0, 1080.0, 1.0, 2.0);
+            f.resize(&mut cam, 1.5);
+            let g = floating_camera(&cam, 1920.0, 1080.0, 1.0, 2.0);
+            assert!((g.rect.2 / f.rect.2 - 1.5).abs() < 0.01, "{:?} {:?}", f.rect, g.rect);
+        }
+    }
+
+    #[test]
+    fn camera_crop_keeps_proportions() {
+        for face in [None, Some((0.3, 0.4, 0.2)), Some((0.99, 0.01, 0.5))] {
+            for crop in [[0.0, 0.0, 1.0, 1.0], [0.2, 0.1, 0.7, 0.9]] {
+                for a in [0.5625, 1.0, 1.7778] {
+                    let u = camera_uv(crop, 1920.0, 1080.0, a, face);
+                    let got = (u[2] - u[0]) * 1920.0 / ((u[3] - u[1]) * 1080.0);
+                    assert!((got - a).abs() < 0.01, "{u:?}");
+                    assert!(u[0] >= crop[0] - 1e-4 && u[1] >= crop[1] - 1e-4 && u[2] <= crop[2] + 1e-4 && u[3] <= crop[3] + 1e-4, "{u:?}");
+                }
+            }
+        }
     }
 }

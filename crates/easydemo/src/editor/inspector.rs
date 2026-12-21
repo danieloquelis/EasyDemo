@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use easydemo_core::style::{Background, CameraShape, Corner, Rgba as CoreRgba, WALLPAPERS};
+use easydemo_core::style::{Background, Rgba as CoreRgba, WALLPAPERS};
 use easydemo_core::timeline::ZoomTarget;
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
@@ -10,7 +10,7 @@ use gpui::{
     prelude::*, px, relative,
 };
 
-use super::{Editor, Tab};
+use super::{Editor, Tab, camera_ui};
 use crate::icons::{Icon, icon};
 use crate::theme::*;
 use crate::widgets::{divider, labeled_slider, section_label, segmented, switch};
@@ -57,7 +57,7 @@ fn swatch(id: impl Into<gpui::ElementId>, selected: bool) -> gpui::Stateful<gpui
         .hover(|s| s.border_color(white(0.5)))
 }
 
-fn grid<E: IntoElement>(items: Vec<E>, cols: usize) -> impl IntoElement {
+pub fn grid<E: IntoElement>(items: Vec<E>, cols: usize) -> impl IntoElement {
     let mut col = div().flex().flex_col().gap(px(8.));
     let mut it = items.into_iter().peekable();
     while it.peek().is_some() {
@@ -77,24 +77,43 @@ fn grid<E: IntoElement>(items: Vec<E>, cols: usize) -> impl IntoElement {
     col
 }
 
-fn tab_button(id: &'static str, i: Icon, label: &'static str, active: bool) -> gpui::Stateful<gpui::Div> {
+fn rail_button(id: &'static str, i: Icon, active: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
-        .flex_1()
+        .relative()
         .flex()
-        .flex_col()
         .items_center()
-        .gap(px(4.))
-        .py(px(8.))
-        .rounded(px(9.))
+        .justify_center()
+        .size(px(38.))
+        .rounded(px(10.))
         .cursor_pointer()
-        .when(active, |d| d.bg(white(0.08)))
-        .hover(|s| s.bg(white(0.06)))
-        .child(icon(i).size(px(18.)).text_color(if active { c(TEXT) } else { c(TEXT_DIM) }))
-        .child(div().text_size(px(11.)).text_color(if active { c(TEXT) } else { c(TEXT_DIM) }).child(label))
+        .when(active, |d| d.bg(ca(PURPLE, 0.18)))
+        .when(!active, |d| d.hover(|s| s.bg(white(0.07))))
+        .child(icon(i).size(px(19.)).text_color(if active { c(PURPLE_SOFT) } else { white(0.85) }))
 }
 
-fn toggle_line(id: &str, label: &str, on: bool, cb: crate::widgets::Handler<bool>) -> impl IntoElement {
+/// Vertical list of sections between the preview and the panel.
+pub fn rail(ed: &Editor, cx: &mut Context<Editor>) -> impl IntoElement + use<> {
+    let open = ed.selected_zoom.is_none() && ed.selected_clip.is_none();
+    let items = [
+        ("rail-bg", Icon::Background, Tab::Background),
+        ("rail-cursor", Icon::Cursor, Tab::Cursor),
+        ("rail-layout", Icon::CameraLayout, Tab::Layout),
+        ("rail-camera", Icon::PersonFrame, Tab::Camera),
+        ("rail-audio", Icon::Speaker, Tab::Audio),
+        ("rail-motion", Icon::Motion, Tab::Animation),
+    ];
+    div().w(px(54.)).flex_none().flex().flex_col().items_center().gap(px(8.)).pt(px(16.)).children(items.map(|(id, i, tab)| {
+        rail_button(id, i, open && ed.tab == tab).on_click(cx.listener(move |this, _, _, cx| {
+            this.tab = tab;
+            this.selected_zoom = None;
+            this.selected_clip = None;
+            cx.notify();
+        }))
+    }))
+}
+
+pub fn toggle_line(id: &str, label: &str, on: bool, cb: crate::widgets::Handler<bool>) -> impl IntoElement {
     div()
         .flex()
         .items_center()
@@ -113,60 +132,43 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
         match ed.tab {
             Tab::Background => background_panel(ed, cx),
             Tab::Cursor => cursor_panel(ed, cx),
-            Tab::Camera => camera_panel(ed, cx),
+            Tab::Layout => camera_ui::layout_panel(ed, cx),
+            Tab::Camera => camera_ui::camera_panel(ed, cx),
+            Tab::Animation => camera_ui::animation_panel(ed, cx),
             Tab::Audio => audio_panel(ed, cx),
         }
     };
-    let tab = ed.tab;
-    let zoom_open = ed.selected_zoom.is_some() || ed.selected_clip.is_some();
+    let title = (ed.selected_zoom.is_none() && ed.selected_clip.is_none()).then(|| match ed.tab {
+        Tab::Background => "Background",
+        Tab::Cursor => "Cursor",
+        Tab::Layout => "Camera layout",
+        Tab::Camera => "Camera",
+        Tab::Audio => "Audio",
+        Tab::Animation => "Animation",
+    });
     div()
         .w(px(340.))
         .flex_none()
+        .mt(px(12.))
+        .mr(px(12.))
+        .mb(px(12.))
+        .rounded(px(16.))
+        .overflow_hidden()
         .flex()
         .flex_col()
         .bg(c(PANEL_BG))
-        .border_l_1()
+        .border_1()
         .border_color(c(PANEL_BORDER))
-        .when(!zoom_open, |d| {
-            d.child(
-                div()
-                    .flex()
-                    .gap(px(4.))
-                    .p(px(8.))
-                    .border_b_1()
-                    .border_color(c(PANEL_BORDER))
-                    .child(tab_button("tab-bg", Icon::Background, "Background", tab == Tab::Background).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.tab = Tab::Background;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(tab_button("tab-cursor", Icon::Cursor, "Cursor", tab == Tab::Cursor).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.tab = Tab::Cursor;
-                            cx.notify();
-                        },
-                    )))
-                    .child(tab_button("tab-camera", Icon::Camera, "Camera", tab == Tab::Camera).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.tab = Tab::Camera;
-                            cx.notify();
-                        },
-                    )))
-                    .child(tab_button("tab-audio", Icon::Speaker, "Audio", tab == Tab::Audio).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.tab = Tab::Audio;
-                            cx.notify();
-                        },
-                    ))),
-            )
-        })
         .child(
             div()
                 .id("inspector-scroll")
                 .flex_1()
                 .overflow_y_scroll()
                 .p(px(18.))
+                .flex()
+                .flex_col()
+                .gap(px(18.))
+                .children(title.map(camera_ui::panel_title))
                 .child(body),
         )
 }
@@ -439,15 +441,6 @@ fn cursor_panel(ed: &mut Editor, cx: &mut Context<Editor>) -> AnyElement {
             1.6,
             Editor::handler(cx, |this, v: f32, cx| this.edit("cur-size", cx, |p| p.style.cursor.size = v)),
         ))
-        .child(labeled_slider(
-            "cur-smooth",
-            "Smoothing",
-            cs.smoothing,
-            0.0,
-            1.0,
-            0.5,
-            Editor::handler(cx, |this, v: f32, cx| this.edit("cur-smooth", cx, |p| p.style.cursor.smoothing = v)),
-        ))
         .child(divider())
         .child(toggle_line(
             "cur-idle",
@@ -480,102 +473,6 @@ fn cursor_panel(ed: &mut Editor, cx: &mut Context<Editor>) -> AnyElement {
             "Click bounce",
             cs.click_bounce,
             Editor::handler(cx, |this, v: bool, cx| this.edit("cur-bounce", cx, |p| p.style.cursor.click_bounce = v)),
-        ))
-        .child(divider())
-        .child(labeled_slider(
-            "motion-blur",
-            "Motion blur",
-            ed.project.style.motion_blur,
-            0.0,
-            1.0,
-            0.35,
-            Editor::handler(cx, |this, v: f32, cx| this.edit("motion-blur", cx, |p| p.style.motion_blur = v)),
-        ))
-        .into_any_element()
-}
-
-fn camera_panel(ed: &mut Editor, cx: &mut Context<Editor>) -> AnyElement {
-    if !ed.project.recording.has_camera {
-        return div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(section_label("Camera"))
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .text_color(c(TEXT_DIM))
-                    .child("This recording has no camera. Pick a camera in the record bar before recording."),
-            )
-            .into_any_element();
-    }
-    let cam = ed.project.style.camera.clone();
-    let shape_idx = match cam.shape {
-        CameraShape::Circle => 0,
-        CameraShape::RoundedRect => 1,
-        CameraShape::Square => 2,
-    };
-    let corner_idx = match cam.corner {
-        Corner::TopLeft => 0,
-        Corner::TopRight => 1,
-        Corner::BottomLeft => 2,
-        Corner::BottomRight => 3,
-    };
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(14.))
-        .child(toggle_line(
-            "cam-visible",
-            "Show camera",
-            cam.visible,
-            Editor::handler(cx, |this, v: bool, cx| this.edit("cam-visible", cx, |p| p.style.camera.visible = v)),
-        ))
-        .child(section_label("Shape"))
-        .child(segmented(
-            "cam-shape",
-            &["Circle", "Rounded", "Square"],
-            shape_idx,
-            Editor::handler(cx, |this, i: usize, cx| {
-                let s = [CameraShape::Circle, CameraShape::RoundedRect, CameraShape::Square][i];
-                this.edit("cam-shape", cx, |p| p.style.camera.shape = s)
-            }),
-            false,
-        ))
-        .child(section_label("Position"))
-        .child(segmented(
-            "cam-corner",
-            &["Top L", "Top R", "Bottom L", "Bottom R"],
-            corner_idx,
-            Editor::handler(cx, |this, i: usize, cx| {
-                let s = [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight][i];
-                this.edit("cam-corner", cx, |p| p.style.camera.corner = s)
-            }),
-            false,
-        ))
-        .child(labeled_slider(
-            "cam-size",
-            "Size",
-            cam.size,
-            0.08,
-            0.5,
-            0.22,
-            Editor::handler(cx, |this, v: f32, cx| this.edit("cam-size", cx, |p| p.style.camera.size = v)),
-        ))
-        .child(labeled_slider(
-            "cam-shadow",
-            "Shadow",
-            cam.shadow,
-            0.0,
-            1.0,
-            0.5,
-            Editor::handler(cx, |this, v: f32, cx| this.edit("cam-shadow", cx, |p| p.style.camera.shadow = v)),
-        ))
-        .child(toggle_line(
-            "cam-mirror",
-            "Mirror",
-            cam.mirror,
-            Editor::handler(cx, |this, v: bool, cx| this.edit("cam-mirror", cx, |p| p.style.camera.mirror = v)),
         ))
         .into_any_element()
 }

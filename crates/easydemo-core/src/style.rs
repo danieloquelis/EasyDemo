@@ -108,41 +108,176 @@ impl AspectRatio {
     }
 }
 
+/// How the webcam is combined with the screen.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
-pub enum CameraShape {
+pub enum CameraLayout {
+    /// A floating picture on top of the screen.
     #[default]
-    Circle,
-    RoundedRect,
-    Square,
+    Overlay,
+    /// Screen and camera side by side.
+    Split,
+    /// Only the person, without the room behind them.
+    Cutout,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
-pub enum Corner {
-    TopLeft,
-    TopRight,
-    BottomLeft,
+pub enum SplitRatio {
+    /// The screen keeps its full size and the camera gets a tall strip next to it.
     #[default]
-    BottomRight,
+    Auto,
+    Half,
+    TwoThirds,
 }
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraAspect {
+    Wide16x9,
+    Classic4x3,
+    #[default]
+    Square,
+    Portrait3x4,
+    Vertical9x16,
+}
+
+impl CameraAspect {
+    pub const ALL: [CameraAspect; 5] = [
+        CameraAspect::Wide16x9,
+        CameraAspect::Classic4x3,
+        CameraAspect::Square,
+        CameraAspect::Portrait3x4,
+        CameraAspect::Vertical9x16,
+    ];
+    pub fn label(self) -> &'static str {
+        ["16:9", "4:3", "1:1", "3:4", "9:16"][Self::ALL.iter().position(|a| *a == self).unwrap_or(2)]
+    }
+    pub fn ratio(self) -> f32 {
+        match self {
+            CameraAspect::Wide16x9 => 16.0 / 9.0,
+            CameraAspect::Classic4x3 => 4.0 / 3.0,
+            CameraAspect::Square => 1.0,
+            CameraAspect::Portrait3x4 => 3.0 / 4.0,
+            CameraAspect::Vertical9x16 => 9.0 / 16.0,
+        }
+    }
+}
+
+/// A color look for the camera. All values are neutral at 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Look {
+    pub name: &'static str,
+    /// Stops.
+    pub exposure: f32,
+    /// Lifts dark areas (backlit faces) without touching bright ones.
+    pub fill: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    /// Positive is warmer.
+    pub warmth: f32,
+    /// Positive is more magenta, negative more green.
+    pub tint: f32,
+    /// Raises black, for a matte film look.
+    pub fade: f32,
+    /// Pushes shadows to teal and highlights to orange.
+    pub split: f32,
+}
+
+const NEUTRAL: Look =
+    Look { name: "", exposure: 0.0, fill: 0.0, contrast: 0.0, saturation: 0.0, warmth: 0.0, tint: 0.0, fade: 0.0, split: 0.0 };
+
+pub const LOOKS: &[Look] = &[
+    Look { name: "Studio", fill: 0.35, contrast: 0.12, saturation: 0.08, warmth: 0.06, ..NEUTRAL },
+    Look { name: "Fill light", exposure: 0.1, fill: 0.8, saturation: 0.1, ..NEUTRAL },
+    Look { name: "Bright", exposure: 0.35, fill: 0.2, contrast: 0.05, ..NEUTRAL },
+    Look { name: "Warm", fill: 0.2, warmth: 0.35, saturation: 0.08, ..NEUTRAL },
+    Look { name: "Golden", exposure: 0.1, fill: 0.2, warmth: 0.6, tint: 0.05, saturation: 0.12, ..NEUTRAL },
+    Look { name: "Cool", fill: 0.15, warmth: -0.35, contrast: 0.08, ..NEUTRAL },
+    Look { name: "Cinema", contrast: 0.2, split: 0.7, saturation: 0.05, fill: 0.15, ..NEUTRAL },
+    Look { name: "Film", fade: 0.5, contrast: 0.1, saturation: -0.12, warmth: 0.12, ..NEUTRAL },
+    Look { name: "Vivid", saturation: 0.4, contrast: 0.18, fill: 0.1, ..NEUTRAL },
+    Look { name: "Punch", contrast: 0.4, saturation: 0.15, ..NEUTRAL },
+    Look { name: "Soft", contrast: -0.2, fill: 0.3, fade: 0.2, saturation: -0.08, ..NEUTRAL },
+    Look { name: "Muted", saturation: -0.45, fade: 0.15, fill: 0.15, ..NEUTRAL },
+    Look { name: "Mono", saturation: -1.0, contrast: 0.2, fill: 0.2, ..NEUTRAL },
+];
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct CameraStyle {
     pub visible: bool,
-    pub shape: CameraShape,
-    pub corner: Corner,
-    /// Size as a fraction of the output's shorter side.
+    pub layout: CameraLayout,
+    /// Free position of the overlay: 0 = against the left/top margin, 1 = right/bottom margin.
+    /// Values slightly outside 0..1 reach the very edge of the frame.
+    pub x: f32,
+    pub y: f32,
+    pub aspect: CameraAspect,
+    /// 0 = square corners, 1 = circle.
+    pub roundness: f32,
+    /// Overlay size as a fraction of the output's shorter side.
     pub size: f32,
+    /// Overlay size multiplier while zoomed in.
+    pub zoom_size: f32,
+    pub split: SplitRatio,
+    /// Camera on the left (or on top).
+    pub flip: bool,
+    /// Split: keep the background visible around both pictures.
+    pub padded: bool,
+    /// Same meaning as `x`, `y` and `size`, for the cutout.
+    pub cutout_x: f32,
+    pub cutout_y: f32,
+    pub cutout_size: f32,
+    pub edge_softness: f32,
     pub mirror: bool,
     pub shadow: f32,
+    /// Index into [`LOOKS`].
+    pub look: Option<usize>,
+    pub look_strength: f32,
+    pub sharpen: f32,
+    /// Used part of the camera picture: left, top, right, bottom in 0..1.
+    pub crop: [f32; 4],
+    pub face_tracking: bool,
+    pub hide_in_silence: bool,
 }
 
 impl Default for CameraStyle {
     fn default() -> Self {
-        Self { visible: true, shape: CameraShape::Circle, corner: Corner::BottomRight, size: 0.22, mirror: true, shadow: 0.5 }
+        Self {
+            visible: true,
+            layout: CameraLayout::Overlay,
+            x: 1.0,
+            y: 1.0,
+            aspect: CameraAspect::Square,
+            roundness: 0.55,
+            size: 0.3,
+            zoom_size: 0.75,
+            split: SplitRatio::Auto,
+            flip: false,
+            padded: true,
+            cutout_x: 0.8,
+            cutout_y: 1.0,
+            cutout_size: 0.6,
+            edge_softness: 0.3,
+            mirror: true,
+            shadow: 0.5,
+            look: None,
+            look_strength: 1.0,
+            sharpen: 0.0,
+            crop: [0.0, 0.0, 1.0, 1.0],
+            face_tracking: false,
+            hide_in_silence: false,
+        }
     }
+}
+
+/// How quickly the zoom settles.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenMotion {
+    #[default]
+    Focused,
+    Smooth,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -187,6 +322,7 @@ pub struct EditStyle {
     pub camera: CameraStyle,
     /// Motion blur while the camera pans/zooms, 0..1.
     pub motion_blur: f32,
+    pub screen_motion: ScreenMotion,
     pub system_volume: f32,
     pub mic_volume: f32,
 }
@@ -204,6 +340,7 @@ impl Default for EditStyle {
             cursor: CursorStyle::default(),
             camera: CameraStyle::default(),
             motion_blur: 0.35,
+            screen_motion: ScreenMotion::default(),
             system_volume: 1.0,
             mic_volume: 1.0,
         }

@@ -163,7 +163,7 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> Option<AnyElement> {
     let st = &ed.export;
     let layout_note = {
         let r = &ed.project.recording;
-        let l = easydemo_core::layout::output_layout(r.width, r.height, &ed.project.style, HEIGHTS[st.height_idx]);
+        let l = easydemo_core::layout::output_layout(r.width, r.height, &ed.project.style, r.has_camera, HEIGHTS[st.height_idx]);
         format!("{} × {} · {} fps · {}", l.width, l.height, FPS[st.fps_idx], if st.hevc { "HEVC" } else { "H.264" })
     };
 

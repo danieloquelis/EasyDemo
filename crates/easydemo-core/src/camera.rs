@@ -2,6 +2,7 @@
 
 use crate::cursor::SmoothedCursor;
 use crate::spring::Spring;
+use crate::style::ScreenMotion;
 use crate::timeline::{Timeline, ZoomTarget};
 
 /// Camera state in normalized recording coordinates.
@@ -46,12 +47,14 @@ pub struct CameraTrack {
 }
 
 impl CameraTrack {
-    pub fn compute(timeline: &Timeline, cursor: &SmoothedCursor) -> Self {
+    pub fn compute(timeline: &Timeline, cursor: &SmoothedCursor, motion: ScreenMotion) -> Self {
         let dur = timeline.source_duration.max(0.0);
         let n = (dur * RATE).ceil() as usize + 2;
         let dt = 1.0 / RATE;
-        let zoom_k = 38.0;
-        let pan_k = 30.0;
+        let (zoom_k, pan_k) = match motion {
+            ScreenMotion::Focused => (75.0, 60.0),
+            ScreenMotion::Smooth => (38.0, 30.0),
+        };
         let mut zoom = Spring::new(1.0, zoom_k, 1.0);
         let mut cx = Spring::new(0.5, pan_k, 1.0);
         let mut cy = Spring::new(0.5, pan_k, 1.0);
@@ -190,7 +193,7 @@ mod tests {
             samples: vec![CursorSample { t: 0.0, x: 0.5, y: 0.5, down: false, shape: CursorShape::Arrow }],
         };
         let cur = SmoothedCursor::new(&track, 0.0, 10.0);
-        let cam = CameraTrack::compute(&tl, &cur);
+        let cam = CameraTrack::compute(&tl, &cur, ScreenMotion::Smooth);
         assert!((cam.at(1.0).zoom - 1.0).abs() < 1e-6);
         let mid = cam.at(5.5);
         assert!((mid.zoom - 2.0).abs() < 0.02, "{mid:?}");
@@ -204,7 +207,7 @@ mod tests {
         let mut tl = Timeline::new(10.0);
         tl.add_zoom(0.0, 10.0, 2.0, ZoomTarget::Auto);
         let sample = |t, x, y| CursorSample { t, x, y, down: false, shape: CursorShape::Arrow };
-        let cam = |samples| CameraTrack::compute(&tl, &SmoothedCursor::new(&CursorTrack { samples }, 0.0, 10.0));
+        let cam = |samples| CameraTrack::compute(&tl, &SmoothedCursor::new(&CursorTrack { samples }, 0.0, 10.0), ScreenMotion::Focused);
         // Never inside: stay centered.
         let f = cam(vec![sample(0.0, 1.6, 1.4)]).at(8.0);
         assert!((f.cx - 0.5).abs() < 0.01 && (f.cy - 0.5).abs() < 0.01, "{f:?}");
@@ -228,7 +231,8 @@ mod tests {
         let mut tl = Timeline::new(10.0);
         tl.auto_zooms(cur.clicks());
         assert_eq!(tl.zooms.len(), 1);
-        let cam = CameraTrack::compute(&tl, &cur);
+        for motion in [ScreenMotion::Smooth, ScreenMotion::Focused] {
+        let cam = CameraTrack::compute(&tl, &cur, motion);
         let inside = |(x, y, w, h): (f64, f64, f64, f64), px: f64, py: f64, pad: f64| {
             px >= x + pad && px <= x + w - pad && py >= y + pad && py <= y + h - pad
         };
@@ -247,6 +251,7 @@ mod tests {
             let (a, b) = (cam.at((k - 1) as f64 / 60.0), cam.at(k as f64 / 60.0));
             assert!((a.cx - b.cx).abs() < 0.06 && (a.cy - b.cy).abs() < 0.06, "jump at {k}");
         }
+        }
     }
 
     #[test]
@@ -261,7 +266,7 @@ mod tests {
             ],
         };
         let cur = SmoothedCursor::new(&track, 0.0, 10.0);
-        let cam = CameraTrack::compute(&tl, &cur);
+        let cam = CameraTrack::compute(&tl, &cur, ScreenMotion::Smooth);
         let a = cam.at(3.5);
         let b = cam.at(9.0);
         assert!(b.cx > a.cx + 0.2, "{a:?} {b:?}");

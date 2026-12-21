@@ -225,7 +225,12 @@ pub fn snapshot_own_windows(dir: &Path, prefix: &str) -> anyhow::Result<Vec<Path
     std::fs::create_dir_all(dir)?;
     let me = std::process::id();
     let mut own: Vec<HWND> =
-        top_windows().into_iter().filter(|h| pid_of(*h) == me && unsafe { IsWindowVisible(*h) }.as_bool()).collect();
+        top_windows()
+        .into_iter()
+        .filter(|h| pid_of(*h) == me && unsafe { IsWindowVisible(*h) }.as_bool())
+        // Such as the hidden console window of a test build.
+        .filter(|h| frame_of(*h).is_some_and(|r| r.right > r.left && r.bottom > r.top))
+        .collect();
     own.sort_by_key(|h| h.0 as usize);
     let mut out = Vec::new();
     for (i, h) in own.iter().enumerate() {

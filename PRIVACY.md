@@ -1,6 +1,6 @@
 # Privacy Policy for EasyDemo
 
-**Last Updated: November 3, 2025**
+**Last Updated: December 21, 2026**
 
 ## Introduction
 
@@ -27,11 +27,11 @@ EasyDemo does **NOT** collect, store, or transmit:
 EasyDemo stores the following information **locally on your device only**:
 
 ### Application Preferences
-- Onboarding completion status (stored in macOS UserDefaults)
-- User-configured settings for recordings (background styles, webcam preferences, etc.)
+- Your recording settings, saved presets and the background pictures you choose (stored in the app's own folder)
 
 ### Recording Files
-- Video recordings are saved locally to your Movies folder (`~/Movies/EasyDemo/`)
+- Recordings are saved locally to your Movies folder (`~/Movies/EasyDemo/`): the screen, the pointer's positions and clicks, and the sound and camera when you turn them on
+- Captions and face positions, when you use those features, are saved with the recording
 - All recording data remains on your device and is never transmitted elsewhere
 - You have full control over these files and can delete them at any time
 
@@ -47,19 +47,28 @@ EasyDemo requires the following macOS permissions to function:
 ### Camera Access
 - **Purpose**: To add an optional webcam overlay to your recordings
 - **Usage**: Only when you enable the webcam overlay feature
+- **Before recording**: While a camera is chosen and the record bar is open, you see its live picture, so the camera is on. None of this is saved
 - **Control**: You can revoke this permission at any time in System Settings > Privacy & Security > Camera
 
 ### Microphone Access
 - **Purpose**: To record audio commentary alongside your screen recordings
 - **Usage**: Only when you enable audio recording
+- **Before recording**: While a microphone is chosen and the record bar is open, you see how loud it is, so the microphone is on. None of this is saved
 - **Control**: You can revoke this permission at any time in System Settings > Privacy & Security > Microphone
+
+### Speech Recognition
+- **Purpose**: To turn what you say in a recording into captions
+- **Usage**: Only when you click "Make captions". Recognition runs on your Mac; nothing is sent to Apple or anyone else
+- **Control**: You can revoke this permission at any time in System Settings > Privacy & Security > Speech Recognition
 
 ## Data Processing
 
 All video and audio processing occurs **entirely on your device** using Apple's native frameworks:
 - ScreenCaptureKit for screen capture
-- AVFoundation for video encoding
-- Core Image for visual effects
+- AVFoundation for the camera, sound and video encoding
+- Metal for visual effects
+- Vision for face tracking and background removal
+- Speech for captions, limited to on-device recognition
 
 No data is sent to external servers or cloud services.
 
@@ -98,7 +107,7 @@ Your recordings and preferences are stored using macOS's standard security mecha
 You have complete control over your data:
 - **Access**: All data is stored in standard macOS locations you can access
 - **Deletion**: Simply delete the app to remove preferences, or delete recording files manually
-- **Portability**: Recording files are in standard .mov format and can be moved or copied freely
+- **Portability**: Recordings are folders with standard .mov, .m4a and .json files, exports are standard .mp4 files, and they can be moved or copied freely
 - **Permission Control**: Revoke any permission through System Settings at any time
 
 ## Compliance

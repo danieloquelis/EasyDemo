@@ -12,67 +12,26 @@ platform :mac do
       key_content: ENV["APP_STORE_CONNECT_API_KEY"]
     )
 
-    # Get version and build numbers
-    version = ENV["VERSION_NUMBER"] || "1.0.0"
-    build = ENV["BUILD_NUMBER"] || Time.now.to_i.to_s
-
-    # Build and package for Mac App Store / TestFlight
-    # Note: macOS apps require a .pkg for TestFlight upload
-    # Pass version/build as xcodebuild args instead of using agvtool
-    build_mac_app(
-      scheme: "EasyDemo",
-      export_method: "app-store",
-      output_directory: "build",
-      skip_package_pkg: false,
-      xcargs: "CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY='Apple Distribution' DEVELOPMENT_TEAM=L329D2LS9J PROVISIONING_PROFILE_SPECIFIER='EasyDemo Mac App Store' MARKETING_VERSION=#{version} CURRENT_PROJECT_VERSION=#{build}",
-      export_options: {
-        method: "app-store",
-        teamID: "L329D2LS9J",
-        signingStyle: "manual",
-        signingCertificate: "Apple Distribution",
-        provisioningProfiles: {
-          "com.easydemo" => "EasyDemo Mac App Store"
-        },
-        uploadSymbols: true,
-        compileBitcode: false,
-        manageAppVersionAndBuildNumber: false
-      }
-    )
+    # Universal, sandboxed and signed for the store. Reads VERSION_NUMBER, BUILD_NUMBER and
+    # PROVISIONING_PROFILE.
+    sh("../scripts/bundle.sh", "--store")
 
     # Upload to TestFlight
     upload_to_testflight(
       api_key: api_key,
+      pkg: "target/store/EasyDemo.pkg",
       skip_waiting_for_build_processing: true,
       app_platform: "osx"
     )
   end
 
-  desc "Build locally"
+  desc "Build locally, with the App Store sandbox"
   lane :build do
-    build_mac_app(
-      scheme: "EasyDemo",
-      skip_package_pkg: true
-    )
+    sh("../scripts/bundle.sh", "--sandbox")
   end
 
   desc "Run tests"
   lane :test do
-    run_tests(
-      scheme: "EasyDemo",
-      destination: "platform=macOS,arch=arm64",
-      code_coverage: true,
-      skip_testing: [
-        "EasyDemoUITests"
-      ],
-      xcargs: "CODE_SIGN_IDENTITY='-' CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO"
-    )
-  end
-
-  desc "Lint code"
-  lane :lint do
-    swiftlint(
-      mode: :lint,
-      raise_if_swiftlint_error: false
-    )
+    sh("cargo", "test", "--locked", "--workspace")
   end
 end

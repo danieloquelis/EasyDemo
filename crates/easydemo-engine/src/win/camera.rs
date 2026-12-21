@@ -231,6 +231,8 @@ fn open(id: &str) -> anyhow::Result<IMFSourceReader> {
         out.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
         if let Some((_, (w, h), _)) = best {
             out.SetUINT64(&MF_MT_FRAME_SIZE, (w as u64) << 32 | h as u64)?;
+            // Top row first.
+            out.SetUINT32(&MF_MT_DEFAULT_STRIDE, w * 4)?;
         }
         reader.SetCurrentMediaType(stream, None, &out).context("the camera can't give RGB pictures")?;
         Ok(reader)
@@ -266,9 +268,10 @@ fn read(reader: &IMFSourceReader) -> anyhow::Result<Option<CamFrame>> {
         } else {
             let (mut p, mut len) = (std::ptr::null_mut(), 0u32);
             buffer.Lock(&mut p, None, Some(&mut len))?;
-            // Plain RGB32 buffers are bottom-up.
+            // A negative stride means the bottom row comes first.
+            let bottom_up = t.GetUINT32(&MF_MT_DEFAULT_STRIDE).is_ok_and(|s| (s as i32) < 0);
             for y in 0..h as usize {
-                let from = (h as usize - 1 - y) * row;
+                let from = if bottom_up { h as usize - 1 - y } else { y } * row;
                 if from + row <= len as usize {
                     bgra[y * row..(y + 1) * row].copy_from_slice(std::slice::from_raw_parts(p.add(from), row));
                 }

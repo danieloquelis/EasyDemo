@@ -67,6 +67,7 @@ pub fn on_taskbar_created() {
 }
 
 pub fn on_tray(event: u32) {
+    log::trace!("tray event {event:#x}");
     match event {
         WM_LBUTTONUP | WM_RBUTTONUP => open_menu(),
         _ => {}

@@ -32,7 +32,7 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
             Ok(())
         }
         "testpattern" => {
-            crate::testpattern::run(flag(rest, "--seconds").unwrap_or("30").parse().unwrap_or(30.0));
+            crate::testpattern::run(flag(rest, "--seconds").unwrap_or("30").parse().unwrap_or(30.0), flag(rest, "--log").map(Into::into));
             Ok(())
         }
         _ => bail!("unknown command `{cmd}` (try: list, record, export, frame)"),

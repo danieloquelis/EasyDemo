@@ -57,3 +57,25 @@ pub fn host_seconds() -> f64 {
 pub fn ns_error_string(err: &objc2_foundation::NSError) -> String {
     err.localizedDescription().to_string()
 }
+
+/// Keeps the Mac and its display awake, and this app at full speed, until dropped.
+pub struct KeepAwake(Retained<objc2::runtime::ProtocolObject<dyn objc2::runtime::NSObjectProtocol>>);
+
+unsafe impl Send for KeepAwake {}
+
+impl KeepAwake {
+    pub fn new(reason: &str, display: bool) -> Self {
+        use objc2_foundation::{NSActivityOptions, NSProcessInfo};
+        let mut o = NSActivityOptions::UserInitiated;
+        if display {
+            o |= NSActivityOptions::IdleDisplaySleepDisabled;
+        }
+        Self(NSProcessInfo::processInfo().beginActivityWithOptions_reason(o, &ns(reason)))
+    }
+}
+
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        unsafe { objc2_foundation::NSProcessInfo::processInfo().endActivity(&self.0) };
+    }
+}

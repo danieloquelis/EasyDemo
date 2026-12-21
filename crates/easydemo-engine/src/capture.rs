@@ -100,6 +100,8 @@ pub struct Recorder {
     height: u32,
     corner_px: f64,
     started: Instant,
+    /// The display would otherwise go dark while someone only talks.
+    _awake: crate::util::KeepAwake,
 }
 
 #[derive(Clone, Copy)]
@@ -444,6 +446,7 @@ impl Recorder {
             height,
             corner_px,
             started: Instant::now(),
+            _awake: crate::util::KeepAwake::new("Recording the screen", true),
         })
     }
 

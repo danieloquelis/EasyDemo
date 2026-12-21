@@ -33,6 +33,7 @@ impl ExportOptions {
 
 /// Export `project` (stored in `dir`). `progress` receives 0..1 and returns false to cancel.
 pub fn export(dir: &Path, project: &Project, opts: &ExportOptions, mut progress: impl FnMut(f32) -> bool) -> anyhow::Result<()> {
+    let _awake = crate::util::KeepAwake::new("Exporting a video", false);
     let paths = ProjectPaths::new(dir);
     let mut composer = Composer::with_project(paths.clone(), project.clone())?;
     composer.prepare()?;

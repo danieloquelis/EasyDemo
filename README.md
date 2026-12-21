@@ -36,6 +36,7 @@ You can download it from the AppStore:
 - **Style:** wallpapers, gradients, colors or your own picture, padding, rounded corners, shadow and saved presets
 - **Editing:** cut, trim, change speed, crop, undo
 - **Export:** MP4 up to 4K at 60 fps, H.264 or HEVC, wide, vertical or square
+- **Menu bar:** start, stop and open recordings from any app, also with shortcuts
 
 ## System Requirements
 

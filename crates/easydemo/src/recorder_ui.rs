@@ -117,6 +117,33 @@ pub fn open_bar(cx: &mut App) {
     .detach_and_log_err(cx);
 }
 
+/// Open the bar, ready to pick a display, a window or an area.
+pub fn open_bar_with(mode: Mode, cx: &mut App) {
+    open_bar(cx);
+    cx.activate(true);
+    if cx.global::<AppState>().mode != Some(mode) {
+        select_mode(mode, cx);
+    }
+}
+
+/// Open the bar with its settings or its list of recordings.
+pub fn open_bar_menu(kind: PopoverKind, cx: &mut App) {
+    open_bar(cx);
+    cx.activate(true);
+    cx.spawn(async move |cx| {
+        // After the bar, which would take the focus.
+        cx.background_executor().timer(Duration::from_millis(200)).await;
+        let _ = cx.update(|cx| {
+            if cx.global::<AppState>().windows.popover.map(|p| p.0) != Some(kind) {
+                let from_right = if kind == PopoverKind::Settings { 48. } else { 110. };
+                let x = bar_place(cx).bar.right() - px(from_right);
+                toggle_popover(kind, x, cx);
+            }
+        });
+    })
+    .detach();
+}
+
 pub fn close_bar(cx: &mut App) {
     close_popover(cx);
     close_camera_preview(cx);
@@ -499,7 +526,9 @@ impl Render for RecordBar {
                     .cursor_pointer()
                     .child(icon(Icon::Close).size(px(14.)).text_color(c(0x1c1c1e)))
                     .on_click(|_, _, cx| {
-                        cx.quit();
+                        // The app stays in the menu bar.
+                        cancel_selection(cx);
+                        close_bar(cx);
                     }),
             )
             .child(vdivider(px(40.)))
@@ -1433,7 +1462,7 @@ pub fn stop_recording(cx: &mut App) {
     let Some(rec) = cx.update_global::<AppState, _>(|s, _| s.recording.take()) else { return };
     close_hud(cx);
     hide_highlight(cx);
-    platform::set_dock_icon_visible(true);
+    platform::set_dock_icon_visible(cx.global::<AppState>().settings.show_in_dock);
     let (tx, rx) = std::sync::mpsc::channel();
     let _ = rec.tx.send(RecCmd::Stop(tx));
     let dir = rec.project_dir.clone();
@@ -1471,7 +1500,7 @@ pub fn cancel_recording(cx: &mut App) {
     }
     close_hud(cx);
     hide_highlight(cx);
-    platform::set_dock_icon_visible(true);
+    platform::set_dock_icon_visible(cx.global::<AppState>().settings.show_in_dock);
     open_bar(cx);
 }
 

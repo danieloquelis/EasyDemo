@@ -3,6 +3,7 @@ mod cli_export;
 mod editor;
 mod icons;
 mod library;
+mod menubar;
 mod platform;
 mod presets;
 mod recorder_ui;
@@ -20,7 +21,7 @@ use gpui::{App, KeyBinding, Menu, MenuItem, actions};
 
 use crate::state::{AppState, Mode, PopoverKind};
 
-actions!(easydemo, [Quit, NewRecording, About, Acknowledgements, Hide, HideOthers]);
+actions!(easydemo, [Quit, NewRecording, About, Acknowledgements, Hide, HideOthers, ShowSettings, ShowInDock, OpenProject, OpenLast]);
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -48,9 +49,13 @@ fn run_app() {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_action(|_: &NewRecording, cx| {
             if cx.global::<AppState>().recording.is_none() {
-                recorder_ui::open_bar(cx);
+                menubar::run(menubar::Command::New, cx);
             }
         });
+        cx.on_action(|_: &ShowSettings, cx| menubar::run(menubar::Command::Settings, cx));
+        cx.on_action(|_: &ShowInDock, cx| menubar::run(menubar::Command::ShowInDock, cx));
+        cx.on_action(|_: &OpenProject, cx| menubar::run(menubar::Command::Open, cx));
+        cx.on_action(|_: &OpenLast, cx| menubar::run(menubar::Command::OpenLast, cx));
         cx.on_action(|_: &About, _| platform::show_about());
         cx.on_action(|_: &Acknowledgements, _| platform::show_acknowledgements());
         cx.on_action(|_: &Hide, cx| cx.hide());
@@ -58,6 +63,10 @@ fn run_app() {
         cx.bind_keys([
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-n", NewRecording, None),
+            KeyBinding::new("cmd-,", ShowSettings, None),
+            KeyBinding::new("cmd-d", ShowInDock, None),
+            KeyBinding::new("cmd-o", OpenProject, None),
+            KeyBinding::new("alt-cmd-z", OpenLast, None),
             KeyBinding::new("cmd-h", Hide, None),
             KeyBinding::new("alt-cmd-h", HideOthers, None),
         ]);
@@ -67,7 +76,11 @@ fn run_app() {
                 MenuItem::action("About EasyDemo", About),
                 MenuItem::action("Acknowledgements", Acknowledgements),
                 MenuItem::separator(),
+                MenuItem::action("Settings…", ShowSettings),
+                MenuItem::separator(),
                 MenuItem::action("New Recording", NewRecording),
+                MenuItem::action("Open Project…", OpenProject),
+                MenuItem::action("Open Last Project", OpenLast),
                 MenuItem::separator(),
                 MenuItem::action("Hide EasyDemo", Hide),
                 MenuItem::action("Hide Others", HideOthers),
@@ -82,6 +95,13 @@ fn run_app() {
             async {}
         })
         .detach();
+        menubar::install(cx);
+        if !platform::is_self_test() {
+            menubar::install_hot_keys();
+        }
+        if !cx.global::<AppState>().settings.show_in_dock {
+            platform::set_dock_icon_visible(false);
+        }
         let scene = std::env::var("EASYDEMO_SCENE").ok();
         match scene.as_deref() {
             Some(s) if s.starts_with("editor:") => {
@@ -191,6 +211,8 @@ fn apply_step(scene: String, delay_ms: u64, cx: &mut App) {
                         s.settings.camera = Some(recorder_ui::TEST_DEVICE.into());
                         s.settings.mic = Some(recorder_ui::TEST_DEVICE.into());
                     }),
+                    "hot-keys" => menubar::install_hot_keys(),
+                    p if p.starts_with("menubar:") => menubar::debug(&p[8..], cx),
                     "permissions" => recorder_ui::debug_permissions(cx),
                     "about" => platform::show_about(),
                     "acknowledgements" => platform::show_acknowledgements(),

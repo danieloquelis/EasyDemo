@@ -10,6 +10,8 @@ pub struct Settings {
     pub countdown: u32,
     pub hide_desktop_icons: bool,
     pub hide_dock_icon: bool,
+    /// Whether the app is in the Dock while not recording. It is always in the menu bar.
+    pub show_in_dock: bool,
     pub highlight_area: bool,
     pub open_editor_after: bool,
     /// Microphone device id; None = don't record.
@@ -44,6 +46,7 @@ impl Default for Settings {
             countdown: 0,
             hide_desktop_icons: false,
             hide_dock_icon: true,
+            show_in_dock: true,
             highlight_area: true,
             open_editor_after: true,
             mic: None,

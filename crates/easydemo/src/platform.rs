@@ -368,6 +368,25 @@ pub fn ask_where_to_save(name: &str, done: impl Fn(Option<std::path::PathBuf>) +
     }
 }
 
+/// Ask for a project folder. `done` runs on the main thread.
+pub fn ask_for_folder(start: &std::path::Path, done: impl Fn(Option<std::path::PathBuf>) + 'static) {
+    unsafe {
+        let panel: *mut AnyObject = msg_send![objc2::class!(NSOpenPanel), openPanel];
+        let Some(panel) = Retained::retain(panel) else { return done(None) };
+        let _: () = msg_send![&*panel, setCanChooseFiles: Bool::NO];
+        let _: () = msg_send![&*panel, setCanChooseDirectories: Bool::YES];
+        let _: () = msg_send![&*panel, setDirectoryURL: &*file_url(start)];
+        let _: () = msg_send![&*panel, setPrompt: &*NSString::from_str("Open")];
+        let _: () = msg_send![&*panel, setMessage: &*NSString::from_str("Choose an EasyDemo project")];
+        let shown = panel.clone();
+        let block = RcBlock::new(move |answer: NSInteger| {
+            let url: Option<Retained<NSURL>> = if answer == 1 { msg_send![&*shown, URL] } else { None };
+            done(url.and_then(|u| u.path()).map(|p| p.to_string().into()));
+        });
+        let _: () = msg_send![&*panel, beginWithCompletionHandler: &*block];
+    }
+}
+
 /// Local date and time for file names, e.g. "2026-12-21 14.05.09".
 pub fn date_for_file_name() -> String {
     let f = NSDateFormatter::new();

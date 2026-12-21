@@ -217,6 +217,14 @@ struct Renaming {
 }
 
 pub fn open_editor(dir: PathBuf, cx: &mut App) {
+    // Two editors for one project would overwrite each other's changes.
+    for w in cx.windows() {
+        let Some(w) = w.downcast::<Editor>() else { continue };
+        if w.read(cx).is_ok_and(|e| e.dir == dir) {
+            let _ = w.update(cx, |_, window, _| window.activate_window());
+            return;
+        }
+    }
     let project = match Project::load(&dir) {
         Ok(p) => p,
         Err(e) => {

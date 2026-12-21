@@ -20,6 +20,12 @@ fn name_of(dir: &Path) -> String {
         .unwrap_or_else(|| dir.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())
 }
 
+/// Whether there is any project to open.
+pub fn any(library: &Path) -> bool {
+    std::fs::read_dir(library)
+        .is_ok_and(|d| d.flatten().any(|e| e.path().extension().is_some_and(|e| e == PROJECT_EXT) && e.path().join("screen.mov").exists()))
+}
+
 /// Most recent projects, newest first, as (name, path).
 pub fn recent(state: &AppState, max: usize) -> Vec<(String, PathBuf)> {
     let Ok(entries) = std::fs::read_dir(state.settings.library_dir()) else { return Vec::new() };

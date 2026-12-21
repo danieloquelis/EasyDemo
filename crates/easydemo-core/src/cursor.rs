@@ -176,13 +176,19 @@ impl SmoothedCursor {
 
     pub fn frame(&self, t: f64, style: &crate::style::CursorStyle) -> Option<CursorFrame> {
         let (x, y) = self.position(t)?;
-        let (_, _, shape) = self.track.raw_at(t)?;
+        let (rx, ry, shape) = self.track.raw_at(t)?;
 
-        let mut opacity = 1.0f32;
+        // Hide the cursor while it is outside the recorded region (window / area capture),
+        // fading over a small margin so it doesn't pop at the edge.
+        let outside = (-rx).max(rx - 1.0).max(-ry).max(ry - 1.0).max(0.0);
+        let mut opacity = (1.0 - (outside / 0.01) as f32).clamp(0.0, 1.0);
+        if opacity <= 0.0 {
+            return None;
+        }
         if style.hide_when_idle {
             let idle = self.idle_time(t);
             if idle > IDLE_HIDE_AFTER {
-                opacity = (1.0 - ((idle - IDLE_HIDE_AFTER) / 0.3) as f32).clamp(0.0, 1.0);
+                opacity *= (1.0 - ((idle - IDLE_HIDE_AFTER) / 0.3) as f32).clamp(0.0, 1.0);
             }
         }
 
@@ -236,6 +242,20 @@ mod tests {
                 CursorSample { t: 1.2, x: 0.9, y: 0.9, down: false, shape: CursorShape::Arrow },
             ],
         }
+    }
+
+    #[test]
+    fn hidden_outside_region() {
+        let tr = CursorTrack {
+            samples: vec![
+                CursorSample { t: 0.0, x: -0.2, y: 0.5, down: false, shape: CursorShape::Arrow },
+                CursorSample { t: 1.0, x: 0.5, y: 0.5, down: false, shape: CursorShape::Arrow },
+            ],
+        };
+        let sm = SmoothedCursor::new(&tr, 0.5, 2.0);
+        let st = crate::style::CursorStyle::default();
+        assert!(sm.frame(0.1, &st).is_none());
+        assert!(sm.frame(1.5, &st).is_some());
     }
 
     #[test]

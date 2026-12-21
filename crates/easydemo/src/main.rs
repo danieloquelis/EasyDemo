@@ -7,6 +7,7 @@ mod platform;
 mod recorder_ui;
 mod settings;
 mod state;
+mod testpattern;
 mod theme;
 mod widgets;
 
@@ -81,6 +82,31 @@ fn apply_step(scene: String, delay_ms: u64, cx: &mut App) {
                     }),
                     "start" => recorder_ui::start_recording(cx),
                     "stop" => recorder_ui::stop_recording(cx),
+                    "spawn-testpattern" => {
+                        if let Ok(exe) = std::env::current_exe() {
+                            let _ = std::process::Command::new(exe).args(["testpattern", "--seconds", "40"]).spawn();
+                        }
+                    }
+                    // Test-friendly settings: no countdown, no audio/camera, nothing persisted.
+                    "quiet" => cx.update_global::<AppState, _>(|s, _| {
+                        s.settings.countdown = 0;
+                        s.settings.system_audio = false;
+                        s.settings.mic = None;
+                        s.settings.camera = None;
+                        s.settings.hide_dock_icon = false;
+                        s.settings.open_editor_after = true;
+                    }),
+                    "select-testpattern" => {
+                        cx.update_global::<AppState, _>(|s, _| {
+                            s.refresh();
+                            if let Some(w) = s.content.windows.iter().find(|w| w.title.contains(testpattern::TITLE)).cloned() {
+                                s.mode = Some(Mode::Window);
+                                s.selection = state::Selection::Window(w);
+                            } else {
+                                log::error!("test pattern window not found");
+                            }
+                        });
+                    }
                     p if p.starts_with("ed.") => editor::debug_action(&p[3..], cx),
                     "hud" => recorder_ui::debug_open_hud(cx),
                     _ => {}

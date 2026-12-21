@@ -54,6 +54,9 @@ impl Settings {
     }
 
     pub fn save(&self) {
+        if std::env::var_os("EASYDEMO_SNAPSHOT").is_some() {
+            return; // self-tests never touch the user's settings
+        }
         let p = path();
         if let Some(dir) = p.parent() {
             std::fs::create_dir_all(dir).ok();

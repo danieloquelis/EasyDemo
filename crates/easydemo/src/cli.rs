@@ -24,6 +24,10 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
         "export" => crate::cli_export::export(rest),
         "frame" => crate::cli_export::frame(rest),
         "synth" => crate::cli_export::synth(rest),
+        "testpattern" => {
+            crate::testpattern::run(flag(rest, "--seconds").unwrap_or("30").parse().unwrap_or(30.0));
+            Ok(())
+        }
         _ => bail!("unknown command `{cmd}` (try: list, record, export, frame)"),
     }
 }

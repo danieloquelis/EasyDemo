@@ -229,7 +229,15 @@ pub fn snapshot_own_windows(dir: &Path, prefix: &str) -> anyhow::Result<Vec<Path
     own.sort_by_key(|h| h.0 as usize);
     let mut out = Vec::new();
     for (i, h) in own.iter().enumerate() {
-        let picture = super::wgc::grab(&super::wgc::window_item(h.0 as usize as u32)?)?;
+        let picture = super::wgc::window_item(h.0 as usize as u32).and_then(|item| super::wgc::grab(&item));
+        let picture = match picture {
+            Ok(p) => p,
+            Err(e) => {
+                // Keep the pictures of the others.
+                log::warn!("no picture of window {:?} ({}, {:?}): {e:#}", h.0, class_of(*h), frame_of(*h));
+                continue;
+            }
+        };
         let image = super::renderer::pixel_buffer_to_rgba(&picture)?;
         let p = dir.join(format!("{prefix}-{i}-{}x{}.png", image.width(), image.height()));
         image.save(&p)?;

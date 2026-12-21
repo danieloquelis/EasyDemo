@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
-use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 use parking_lot::Mutex;
@@ -12,7 +11,7 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::Media::Multimedia::WAVE_FORMAT_IEEE_FLOAT;
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0};
-use windows::Win32::System::Com::{BLOB, CLSCTX_ALL, CoCreateInstance, STGM_READ};
+use windows::Win32::System::Com::{BLOB, CLSCTX_ALL, CoCreateInstance, CoTaskMemAlloc, STGM_READ};
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::Win32::System::Variant::VT_BLOB;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
@@ -139,42 +138,48 @@ fn microphone(id: &str) -> anyhow::Result<IAudioClient> {
 }
 
 #[implement(IActivateAudioInterfaceCompletionHandler)]
-struct Activated(Mutex<Option<mpsc::Sender<()>>>);
+struct Activated(HANDLE);
 
 impl IActivateAudioInterfaceCompletionHandler_Impl for Activated_Impl {
     fn ActivateCompleted(&self, _: windows::core::Ref<IActivateAudioInterfaceAsyncOperation>) -> windows::core::Result<()> {
-        if let Some(tx) = self.0.lock().take() {
-            let _ = tx.send(());
-        }
-        Ok(())
+        unsafe { windows::Win32::System::Threading::SetEvent(self.0) }
     }
 }
 
 /// Sound of one process tree, or of everything except it (Windows 10 2004 and later).
 fn process_loopback(pid: u32, include: bool) -> anyhow::Result<IAudioClient> {
     let mode = if include { PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE } else { PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE };
-    let params = AUDIOCLIENT_ACTIVATION_PARAMS {
-        ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
-        Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
-            ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS { TargetProcessId: pid, ProcessLoopbackMode: mode },
-        },
-    };
-    let blob = PROPVARIANT {
-        Anonymous: PROPVARIANT_0 {
-            Anonymous: std::mem::ManuallyDrop::new(PROPVARIANT_0_0 {
-                vt: VT_BLOB,
-                Anonymous: PROPVARIANT_0_0_0 {
-                    blob: BLOB { cbSize: size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32, pBlobData: &raw const params as *mut u8 },
-                },
-                ..Default::default()
-            }),
-        },
-    };
-    let (tx, rx) = mpsc::channel();
-    let handler: IActivateAudioInterfaceCompletionHandler = Activated(Mutex::new(Some(tx))).into();
     unsafe {
-        let op = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&raw const blob), &handler)?;
-        rx.recv_timeout(Duration::from_secs(5)).context("Windows didn't answer")?;
+        // Windows frees the parameters itself once it has read them, so they must come from its allocator.
+        // Freeing them here as well damaged the heap.
+        let params = CoTaskMemAlloc(size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>()) as *mut AUDIOCLIENT_ACTIVATION_PARAMS;
+        anyhow::ensure!(!params.is_null(), "out of memory");
+        params.write(AUDIOCLIENT_ACTIVATION_PARAMS {
+            ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+            Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+                ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS { TargetProcessId: pid, ProcessLoopbackMode: mode },
+            },
+        });
+        let blob = PROPVARIANT {
+            Anonymous: PROPVARIANT_0 {
+                Anonymous: std::mem::ManuallyDrop::new(PROPVARIANT_0_0 {
+                    vt: VT_BLOB,
+                    wReserved1: 0,
+                    wReserved2: 0,
+                    wReserved3: 0,
+                    Anonymous: PROPVARIANT_0_0_0 {
+                        blob: BLOB { cbSize: size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32, pBlobData: params.cast() },
+                    },
+                }),
+            },
+        };
+        let done = CreateEventW(None, true, false, PCWSTR::null())?;
+        let handler: IActivateAudioInterfaceCompletionHandler = Activated(done).into();
+        let op = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&raw const blob), &handler);
+        let answered = op.is_ok() && WaitForSingleObject(done, 5000) == WAIT_OBJECT_0;
+        let _ = CloseHandle(done);
+        let op = op?;
+        anyhow::ensure!(answered, "Windows didn't answer");
         let (mut result, mut client) = (windows::core::HRESULT(0), None);
         op.GetActivateResult(&mut result, &mut client)?;
         result.ok().context("system sound")?;

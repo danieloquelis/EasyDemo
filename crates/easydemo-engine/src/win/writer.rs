@@ -207,7 +207,9 @@ impl AssetWriter {
 
     /// Append sound while recording. False if it was dropped.
     pub fn append_audio(&mut self, c: &PcmChunk) -> bool {
-        self.audio_ready() && self.push_audio(c).inspect_err(|e| log::warn!("{e:#}")).is_ok()
+        // Never wait for the sound encoder: it only works while it is fed, so in a file of its own it would
+        // wait forever. Sound is small, and the queue empties with every piece.
+        self.push_audio(c).inspect_err(|e| log::warn!("{e:#}")).is_ok()
     }
 
     /// Append sound, waiting for the encoder (offline export path).

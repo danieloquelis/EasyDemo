@@ -30,6 +30,9 @@ struct Writers {
     t0: Option<f64>,
     last_video: f64,
     frames: u64,
+    /// Pictures that came from Windows, and those the encoder had no room for.
+    arrived: u64,
+    busy: u64,
     mic_stats: MicStats,
     /// Where the picture is copied before it is written.
     scratch: Picture,
@@ -159,6 +162,8 @@ impl Recorder {
             t0: None,
             last_video: 0.0,
             frames: 0,
+            arrived: 0,
+            busy: 0,
             mic_stats: MicStats::default(),
             scratch,
         })));
@@ -243,6 +248,7 @@ impl Recorder {
                 g.system.as_mut().map(|s| s.start_session(f.time));
                 g.mic.as_mut().map(|m| m.start_session(f.time));
             }
+            g.arrived += 1;
             if f.time <= g.last_video {
                 return;
             }
@@ -255,7 +261,7 @@ impl Recorder {
                     g.frames += 1;
                     g.last_video = f.time;
                 }
-                Ok(false) => {}
+                Ok(false) => g.busy += 1,
                 Err(e) => log::warn!("{e:#}"),
             }
         });
@@ -314,7 +320,8 @@ impl Recorder {
         let camera_start = self.camera.take().map(|c| c.stop());
 
         let writers = self.writers.lock().take().context("recorder already stopped")?;
-        let Writers { mut screen, system, mic, mic_stats, t0, last_video, .. } = writers;
+        let Writers { mut screen, system, mic, mic_stats, t0, last_video, frames, arrived, busy, .. } = writers;
+        log::info!("pictures: {arrived} arrived, {frames} written, {busy} dropped while the encoder was busy");
         let Some(t0) = t0 else { bail!("no frames were captured") };
         let duration = (end_host - t0).max(last_video - t0).max(0.1);
         let end = t0 + duration;

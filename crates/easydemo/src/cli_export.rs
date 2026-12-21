@@ -4,7 +4,7 @@ use std::time::Instant;
 use anyhow::Context as _;
 use easydemo_core::project::Project;
 use easydemo_engine::export::{ExportOptions, export as run_export, render_png};
-use easydemo_engine::media::writer::VideoCodec;
+use easydemo_engine::media::VideoCodec;
 
 use crate::cli::{flag, has};
 

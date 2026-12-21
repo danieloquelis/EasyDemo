@@ -3,16 +3,10 @@
 
 use std::path::Path;
 
-use anyhow::bail;
 use easydemo_core::cursor::{CursorSample, CursorShape, CursorTrack};
 use easydemo_core::project::{CaptureSource, Project, ProjectPaths, RecordingMeta, Rect};
-use objc2_core_video::{
-    CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
-    CVPixelBufferUnlockBaseAddress,
-};
-
-use crate::media::pcm::{CHANNELS, PcmFormat, SAMPLE_RATE};
-use crate::media::writer::{AssetWriter, AudioSettings, VideoCodec, VideoSettings, bitrate_for};
+use crate::media::{AssetWriter, AudioSettings, CHANNELS, PcmFormat, SAMPLE_RATE, SCREEN_CODEC, VideoCodec, VideoSettings, bitrate_for};
+use crate::render::paint;
 use crate::util::cmtime_seconds;
 
 /// Cursor keyframes: (time, x, y, click)
@@ -49,11 +43,11 @@ pub fn make_synthetic_project(dir: &Path, seconds: f64, with_audio: bool) -> any
 }
 
 /// Draw a simple stylised "person" (not a real camera feed) for camera-overlay tests.
-fn draw_camera(base: *mut u8, bpr: usize, w: u32, h: u32, t: f64) {
+fn draw_camera(bytes: &mut [u8], stride: usize, w: u32, h: u32, t: f64) {
     let (cx, cy) = (w as f64 * (0.5 + 0.03 * (t * 1.3).sin()), h as f64 * 0.42);
     let head_r = h as f64 * 0.17;
     for y in 0..h {
-        let row = unsafe { std::slice::from_raw_parts_mut(base.add(y as usize * bpr), w as usize * 4) };
+        let row = &mut bytes[y as usize * stride..][..w as usize * 4];
         for x in 0..w {
             let (fx, fy) = (x as f64, y as f64);
             let g = fy / h as f64;
@@ -95,17 +89,7 @@ fn write_synthetic_camera(path: &Path, seconds: f64) -> anyhow::Result<()> {
     let n = (seconds * fps as f64) as u32;
     for i in 0..n {
         let t = i as f64 / fps as f64;
-        let pb = crate::render::create_pixel_buffer(w, h)?;
-        unsafe {
-            CVPixelBufferLockBaseAddress(&pb, CVPixelBufferLockFlags(0));
-            let base = CVPixelBufferGetBaseAddress(&pb) as *mut u8;
-            let bpr = CVPixelBufferGetBytesPerRow(&pb);
-            if base.is_null() {
-                bail!("no base address");
-            }
-            draw_camera(base, bpr, w, h, t);
-            CVPixelBufferUnlockBaseAddress(&pb, CVPixelBufferLockFlags(0));
-        }
+        let pb = paint(w, h, |bytes, stride| draw_camera(bytes, stride, w, h, t))?;
         writer.append_pixel_buffer(&pb, cmtime_seconds(t))?;
     }
     writer.end_session(cmtime_seconds(seconds));
@@ -122,7 +106,7 @@ pub fn make_synthetic_project_with(dir: &Path, seconds: f64, with_audio: bool, w
             width: w,
             height: h,
             fps,
-            codec: VideoCodec::Hevc,
+            codec: SCREEN_CODEC,
             bitrate: bitrate_for(w, h, fps, 0.1),
             realtime: false,
             adaptor: true,
@@ -134,17 +118,7 @@ pub fn make_synthetic_project_with(dir: &Path, seconds: f64, with_audio: bool, w
     let n = (seconds * fps as f64) as u32;
     for i in 0..n {
         let t = i as f64 / fps as f64;
-        let pb = crate::render::create_pixel_buffer(w, h)?;
-        unsafe {
-            CVPixelBufferLockBaseAddress(&pb, CVPixelBufferLockFlags(0));
-            let base = CVPixelBufferGetBaseAddress(&pb) as *mut u8;
-            let bpr = CVPixelBufferGetBytesPerRow(&pb);
-            if base.is_null() {
-                bail!("no base address");
-            }
-            draw_frame(base, bpr, w, h, t);
-            CVPixelBufferUnlockBaseAddress(&pb, CVPixelBufferLockFlags(0));
-        }
+        let pb = paint(w, h, |bytes, stride| draw_frame(bytes, stride, w, h, t))?;
         writer.append_pixel_buffer(&pb, cmtime_seconds(t))?;
     }
     writer.end_session(cmtime_seconds(seconds));
@@ -212,13 +186,9 @@ pub fn make_synthetic_project_with(dir: &Path, seconds: f64, with_audio: bool, w
     Ok(project)
 }
 
-unsafe fn draw_frame(base: *mut u8, bpr: usize, w: u32, h: u32, t: f64) {
-    let px = |x: u32, y: u32, c: [u8; 3]| unsafe {
-        let p = base.add(y as usize * bpr + x as usize * 4);
-        *p = c[2];
-        *p.add(1) = c[1];
-        *p.add(2) = c[0];
-        *p.add(3) = 255;
+fn draw_frame(bytes: &mut [u8], stride: usize, w: u32, h: u32, t: f64) {
+    let mut px = |x: u32, y: u32, c: [u8; 3]| {
+        bytes[y as usize * stride + x as usize * 4..][..4].copy_from_slice(&[c[2], c[1], c[0], 255]);
     };
     let sidebar = w / 5;
     let toolbar = h / 14;

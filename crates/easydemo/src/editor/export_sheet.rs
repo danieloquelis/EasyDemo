@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use easydemo_engine::export::{ExportOptions, export};
-use easydemo_engine::media::writer::VideoCodec;
+use easydemo_engine::media::VideoCodec;
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, div, prelude::*, px, relative,

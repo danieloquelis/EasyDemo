@@ -14,8 +14,7 @@ use objc2_core_media::{
     CMFormatDescription, CMSampleBuffer, CMTime,
 };
 
-pub const SAMPLE_RATE: f64 = 48_000.0;
-pub const CHANNELS: usize = 2;
+use crate::media::{CHANNELS, SAMPLE_RATE};
 
 pub struct PcmFormat {
     desc: CFRetained<CMFormatDescription>,

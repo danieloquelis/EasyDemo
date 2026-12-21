@@ -79,3 +79,8 @@ impl Drop for KeepAwake {
         unsafe { objc2_foundation::NSProcessInfo::processInfo().endActivity(&self.0) };
     }
 }
+
+/// Run `f` and free the temporary system objects it made right away.
+pub fn pooled<T>(f: impl FnOnce() -> T) -> T {
+    objc2::rc::autoreleasepool(|_| f())
+}

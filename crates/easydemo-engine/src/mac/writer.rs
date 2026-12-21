@@ -1,6 +1,7 @@
 //! AVAssetWriter wrapper for video (pixel buffers or pre-made sample buffers) and AAC audio.
 
 use std::path::Path;
+use std::ptr::NonNull;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -14,33 +15,15 @@ use objc2_av_foundation::{
     AVVideoCodecTypeH264, AVVideoCodecTypeHEVC, AVVideoColorPropertiesKey, AVVideoCompressionPropertiesKey, AVVideoExpectedSourceFrameRateKey,
     AVVideoHeightKey, AVVideoMaxKeyFrameIntervalKey, AVVideoWidthKey,
 };
+use objc2_core_foundation::CFRetained;
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video::{CVPixelBuffer, CVPixelBufferPool, kCVPixelBufferHeightKey, kCVPixelBufferIOSurfacePropertiesKey,
     kCVPixelBufferMetalCompatibilityKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey, kCVPixelFormatType_32BGRA};
 use objc2_foundation::NSDictionary;
 
+use crate::media::{AudioSettings, VideoCodec, VideoSettings};
+use crate::render::Picture;
 use crate::util::{dict, file_url, ns, ns_error_string, num_b, num_i};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VideoCodec {
-    H264,
-    Hevc,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct VideoSettings {
-    pub width: u32,
-    pub height: u32,
-    pub fps: u32,
-    pub codec: VideoCodec,
-    pub bitrate: u64,
-    /// Real-time source (capture) vs. offline (export).
-    pub realtime: bool,
-    /// Attach a BGRA pixel-buffer adaptor (export) instead of appending sample buffers (capture).
-    pub adaptor: bool,
-    /// The frames hold sRGB values: tag the file so every player shows the same colors.
-    pub srgb: bool,
-}
 
 // kCVImageBuffer* values, which AVVideoColorPropertiesKey shares.
 const PRIMARIES_709: &str = "ITU_R_709_2";
@@ -57,20 +40,6 @@ fn tag_srgb(pb: &CVPixelBuffer) {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct AudioSettings {
-    pub sample_rate: f64,
-    pub channels: u32,
-    pub bitrate: u32,
-    pub realtime: bool,
-}
-
-impl Default for AudioSettings {
-    fn default() -> Self {
-        Self { sample_rate: 48_000.0, channels: 2, bitrate: 192_000, realtime: true }
-    }
-}
-
 pub struct AssetWriter {
     writer: Retained<AVAssetWriter>,
     video: Option<Retained<AVAssetWriterInput>>,
@@ -81,10 +50,6 @@ pub struct AssetWriter {
 
 // AVAssetWriter is thread-safe for our usage pattern (single producer per input, guarded by caller).
 unsafe impl Send for AssetWriter {}
-
-pub fn bitrate_for(width: u32, height: u32, fps: u32, factor: f64) -> u64 {
-    ((width as f64 * height as f64 * fps as f64 * factor) as u64).clamp(12_000_000, 160_000_000)
-}
 
 impl AssetWriter {
     pub fn new(path: &Path, video: Option<VideoSettings>, audio: Option<AudioSettings>) -> anyhow::Result<Self> {
@@ -209,8 +174,19 @@ impl AssetWriter {
         self.session_started
     }
 
-    pub fn pixel_buffer_pool(&self) -> Option<Retained<CVPixelBufferPool>> {
-        unsafe { self.adaptor.as_ref()?.pixelBufferPool() }
+    /// An empty picture of the video's size, reused once it has been written.
+    pub fn new_picture(&self, width: u32, height: u32) -> anyhow::Result<Picture> {
+        let Some(pool) = self.adaptor.as_ref().and_then(|a| unsafe { a.pixelBufferPool() }) else {
+            return crate::render::create_pixel_buffer(width, height);
+        };
+        unsafe {
+            let mut out: *mut CVPixelBuffer = std::ptr::null_mut();
+            let r = CVPixelBufferPool::create_pixel_buffer(None, &pool, NonNull::from(&mut out));
+            if r != 0 || out.is_null() {
+                bail!("CVPixelBufferPoolCreatePixelBuffer: {r}");
+            }
+            Ok(CFRetained::from_raw(NonNull::new_unchecked(out)))
+        }
     }
 
     pub fn video_ready(&self) -> bool {

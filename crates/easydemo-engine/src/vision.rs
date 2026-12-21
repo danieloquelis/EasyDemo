@@ -1,62 +1,20 @@
-//! On-device analysis of the camera picture (Apple Vision): person mask and face position.
+//! On-device analysis of the camera picture: person mask and face position.
 
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use anyhow::{Context as _, anyhow};
-use objc2::AnyThread;
-use objc2::rc::Retained;
-use objc2_core_video::{CVPixelBuffer, kCVPixelFormatType_OneComponent8};
-use objc2_foundation::NSArray;
-use objc2_vision::{
-    VNDetectFaceRectanglesRequest, VNGeneratePersonSegmentationRequest, VNGeneratePersonSegmentationRequestQualityLevel,
-    VNRequest, VNSequenceRequestHandler,
-};
 use serde::{Deserialize, Serialize};
 
-use crate::media::reader::{Frame, VideoReader};
-use crate::util::ns_error_string;
+use crate::media::{Frame, VideoReader};
+use crate::render::Mask;
 
-/// Separates the person from the room, frame by frame.
-pub struct PersonMask {
-    request: Retained<VNGeneratePersonSegmentationRequest>,
-    handler: Retained<VNSequenceRequestHandler>,
-}
-
-impl PersonMask {
-    pub fn new() -> Self {
-        unsafe {
-            let request = VNGeneratePersonSegmentationRequest::new();
-            request.setQualityLevel(VNGeneratePersonSegmentationRequestQualityLevel::Balanced);
-            request.setOutputPixelFormat(kCVPixelFormatType_OneComponent8);
-            Self { request, handler: VNSequenceRequestHandler::init(VNSequenceRequestHandler::alloc()) }
-        }
-    }
-
-    /// 8-bit mask, white where the person is.
-    pub fn mask(&mut self, frame: &CVPixelBuffer) -> anyhow::Result<Retained<CVPixelBuffer>> {
-        unsafe {
-            let req: &VNRequest = &self.request;
-            self.handler
-                .performRequests_onCVPixelBuffer_error(&NSArray::from_slice(&[req]), frame)
-                .map_err(|e| anyhow!("person segmentation: {}", ns_error_string(&e)))?;
-            let results = self.request.results().context("no mask")?;
-            Ok(results.firstObject().context("no mask")?.pixelBuffer())
-        }
-    }
-}
-
-impl Default for PersonMask {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+pub use crate::sys::vision::{FaceFinder, PersonMask};
 
 /// A camera picture together with the mask made from it.
 #[derive(Clone)]
 pub struct MaskedFrame {
     pub frame: Frame,
-    pub mask: Retained<CVPixelBuffer>,
+    pub mask: Mask,
 }
 
 unsafe impl Send for MaskedFrame {}
@@ -74,9 +32,12 @@ impl PersonWorker {
         let (jobs, todo) = channel::<Frame>();
         let (send, done) = channel();
         std::thread::Builder::new().name("person-mask".into()).spawn(move || {
-            let mut person = PersonMask::new();
+            let mut person = match PersonMask::new() {
+                Ok(p) => p,
+                Err(e) => return log::warn!("person mask: {e:#}"),
+            };
             for frame in todo {
-                let out = match objc2::rc::autoreleasepool(|_| person.mask(&frame.buffer)) {
+                let out = match crate::util::pooled(|| person.mask(&frame.buffer)) {
                     Ok(mask) => Some(MaskedFrame { frame, mask }),
                     Err(e) => {
                         log::warn!("{e:#}");
@@ -164,8 +125,7 @@ impl FaceTrack {
 
     fn analyze(camera: &Path) -> anyhow::Result<Self> {
         let mut reader = VideoReader::open(camera, 0.0)?;
-        let request = unsafe { VNDetectFaceRectanglesRequest::new() };
-        let handler = unsafe { VNSequenceRequestHandler::init(VNSequenceRequestHandler::alloc()) };
+        let mut finder = FaceFinder::new()?;
         let mut samples: Vec<FaceSample> = Vec::new();
         let mut next = 0.0;
         while let Some(frame) = reader.next_frame()? {
@@ -173,23 +133,10 @@ impl FaceTrack {
                 continue;
             }
             next = frame.pts + 1.0 / FACES_PER_SECOND;
-            objc2::rc::autoreleasepool(|_| unsafe {
-                let req: &VNRequest = &request;
-                if handler.performRequests_onCVPixelBuffer_error(&NSArray::from_slice(&[req]), &frame.buffer).is_err() {
-                    return;
-                }
-                // The largest face is the presenter.
-                let Some(faces) = request.results() else { return };
-                let best = faces.iter().map(|f| f.boundingBox()).max_by(|a, b| a.size.height.total_cmp(&b.size.height));
-                if let Some(b) = best {
-                    samples.push(FaceSample {
-                        t: frame.pts,
-                        x: (b.origin.x + b.size.width / 2.0) as f32,
-                        y: (1.0 - b.origin.y - b.size.height / 2.0) as f32,
-                        h: b.size.height as f32,
-                    });
-                }
-            });
+            // The largest face is the presenter.
+            if let Some((x, y, h)) = crate::util::pooled(|| finder.largest(&frame.buffer)) {
+                samples.push(FaceSample { t: frame.pts, x, y, h });
+            }
         }
         Ok(Self { samples })
     }

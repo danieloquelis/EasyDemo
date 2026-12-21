@@ -1,18 +1,15 @@
 //! Offline export: render every output frame, mix audio, encode to MP4/MOV.
 
 use std::path::{Path, PathBuf};
-use std::ptr::NonNull;
 
 use anyhow::{Context as _, bail};
 use easydemo_core::project::{Project, ProjectPaths};
 use easydemo_core::timeline::Timeline;
-use objc2_core_foundation::CFRetained;
-use objc2_core_video::CVPixelBuffer;
 
 use crate::composer::Composer;
-use crate::media::pcm::{CHANNELS, PcmFormat, SAMPLE_RATE};
-use crate::media::reader::read_audio_pcm;
-use crate::media::writer::{AssetWriter, AudioSettings, VideoCodec, VideoSettings, bitrate_for};
+use crate::media::{
+    AssetWriter, AudioSettings, CHANNELS, PcmFormat, SAMPLE_RATE, VideoCodec, VideoSettings, bitrate_for, read_audio_pcm,
+};
 use crate::util::cmtime_seconds;
 
 #[derive(Clone, Debug)]
@@ -70,7 +67,6 @@ pub fn export(dir: &Path, project: &Project, opts: &ExportOptions, mut progress:
         has_audio.then(|| AudioSettings { realtime: false, ..Default::default() }),
     )?;
     writer.start_session(cmtime_seconds(0.0));
-    let pool = writer.pixel_buffer_pool();
     let fmt = if has_audio { Some(PcmFormat::stereo_f32()?) } else { None };
     let mut audio_pos = 0usize; // in frames
     let audio_frames = audio.len() / CHANNELS;
@@ -98,11 +94,8 @@ pub fn export(dir: &Path, project: &Project, opts: &ExportOptions, mut progress:
             let t = i as f64 / opts.fps as f64;
             let (_, s) = timeline.to_source(t).context("timeline mapping")?;
             // Frees the frame's temporary system objects now instead of at the end of the export.
-            objc2::rc::autoreleasepool(|_| -> anyhow::Result<()> {
-                let pb = match &pool {
-                    Some(p) => pool_buffer(p)?,
-                    None => crate::render::create_pixel_buffer(layout.width, layout.height)?,
-                };
+            crate::util::pooled(|| -> anyhow::Result<()> {
+                let pb = writer.new_picture(layout.width, layout.height)?;
                 composer.render_source(s, layout, &pb)?;
                 // The writer stops taking video until it has enough audio (and the other way
                 // round), so keep feeding audio while waiting.
@@ -166,17 +159,6 @@ fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
         std::fs::remove_file(from).ok();
     }
     Ok(())
-}
-
-fn pool_buffer(pool: &objc2_core_video::CVPixelBufferPool) -> anyhow::Result<CFRetained<CVPixelBuffer>> {
-    unsafe {
-        let mut out: *mut CVPixelBuffer = std::ptr::null_mut();
-        let r = objc2_core_video::CVPixelBufferPool::create_pixel_buffer(None, pool, NonNull::from(&mut out));
-        if r != 0 || out.is_null() {
-            bail!("CVPixelBufferPoolCreatePixelBuffer: {r}");
-        }
-        Ok(CFRetained::from_raw(NonNull::new_unchecked(out)))
-    }
 }
 
 /// Mix system + mic audio and lay it out along the output timeline (interleaved stereo).

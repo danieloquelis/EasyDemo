@@ -12,12 +12,10 @@ use easydemo_core::project::{Project, ProjectPaths};
 use easydemo_core::speech::Speech;
 use easydemo_core::style::{SceneKind, ScreenMotion};
 use easydemo_core::timeline::{Clip, SceneMix};
-use objc2_core_video::{CVPixelBuffer, CVPixelBufferGetHeight, CVPixelBufferGetWidth};
 
-use crate::media::reader::{Frame, FrameCursor};
-use crate::media::pcm::{CHANNELS, SAMPLE_RATE};
+use crate::media::{CHANNELS, Frame, FrameCursor, SAMPLE_RATE};
 use crate::render::caption::Caption;
-use crate::render::{FrameInputs, Renderer};
+use crate::render::{FrameInputs, Picture, Renderer, picture_size};
 use crate::vision::{FaceTrack, MaskedFrame, PersonWorker};
 
 /// Motion blur exposure at full strength, in seconds.
@@ -209,7 +207,7 @@ impl Composer {
         let path = self.paths.mic();
         self.speech
             .get_or_insert_with(|| {
-                let pcm = crate::media::reader::read_audio_pcm(&path).unwrap_or_default();
+                let pcm = crate::media::read_audio_pcm(&path).unwrap_or_default();
                 Speech::new(&pcm, CHANNELS, SAMPLE_RATE)
             })
             .visibility(s)
@@ -234,20 +232,26 @@ impl Composer {
     }
 
     /// Render the frame at *source* time `s` into `target` using `layout`.
-    pub fn render_source(&mut self, s: f64, layout: OutputLayout, target: &CVPixelBuffer) -> anyhow::Result<()> {
-        self.render_inner(s, layout, target, false)
+    pub fn render_source(&mut self, s: f64, layout: OutputLayout, target: &Picture) -> anyhow::Result<()> {
+        self.render_inner(s, layout, |r, inp| r.render(inp, target))
     }
 
     /// Like `render_source` but into a 4:2:0 YCbCr buffer (see `create_yuv_pixel_buffer`).
-    pub fn render_source_yuv(&mut self, s: f64, layout: OutputLayout, target: &CVPixelBuffer) -> anyhow::Result<()> {
-        self.render_inner(s, layout, target, true)
+    #[cfg(target_os = "macos")]
+    pub fn render_source_yuv(&mut self, s: f64, layout: OutputLayout, target: &Picture) -> anyhow::Result<()> {
+        self.render_inner(s, layout, |r, inp| r.render_yuv(inp, target))
     }
 
     pub fn recording(&self) -> &easydemo_core::project::RecordingMeta {
         &self.project.recording
     }
 
-    fn render_inner(&mut self, s: f64, layout: OutputLayout, target: &CVPixelBuffer, yuv: bool) -> anyhow::Result<()> {
+    fn render_inner(
+        &mut self,
+        s: f64,
+        layout: OutputLayout,
+        draw: impl FnOnce(&mut Renderer, &FrameInputs) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
         let style = self.project.style.clone();
         let cursor = self.cursor.frame(s, &style.cursor);
         let camera_frame = self.camera_track.at(s);
@@ -258,7 +262,7 @@ impl Composer {
             _ => None,
         };
         if let Some(f) = &cam_frame {
-            self.cam_size = Some((CVPixelBufferGetWidth(&f.buffer) as u32, CVPixelBufferGetHeight(&f.buffer) as u32));
+            self.cam_size = Some(picture_size(&f.buffer));
         }
         let person = match &cam_frame {
             Some(f) if scene.any(|k| k == SceneKind::Cutout) => self.person_mask(f),
@@ -278,11 +282,11 @@ impl Composer {
         let caption = self.caption_at(s, &layout);
         let inputs = FrameInputs {
             screen: &frame.buffer,
-            camera: cam_frame.as_ref().map(|f| &*f.buffer),
+            camera: cam_frame.as_ref().map(|f| &f.buffer),
             style: &style,
             layout,
             scene,
-            person: person.as_ref().map(|m| &*m.mask),
+            person: person.as_ref().map(|m| &m.mask),
             face,
             camera_visibility,
             camera_frame,
@@ -291,6 +295,6 @@ impl Composer {
             cursor_before: self.cursor.position(earlier),
             caption,
         };
-        if yuv { self.renderer.render_yuv(&inputs, target) } else { self.renderer.render(&inputs, target) }
+        draw(&mut self.renderer, &inputs)
     }
 }

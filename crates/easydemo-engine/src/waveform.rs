@@ -2,8 +2,7 @@
 
 use easydemo_core::project::{ProjectPaths, RecordingMeta};
 
-use crate::media::pcm::{CHANNELS, SAMPLE_RATE};
-use crate::media::reader::read_audio_pcm;
+use crate::media::{CHANNELS, SAMPLE_RATE, read_audio_pcm};
 
 /// Values per second.
 const RATE: usize = 100;

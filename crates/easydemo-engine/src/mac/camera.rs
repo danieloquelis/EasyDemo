@@ -22,7 +22,7 @@ use objc2_core_video::{kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_32BG
 use objc2_foundation::{NSArray, NSString};
 use parking_lot::Mutex;
 
-use crate::media::writer::{AssetWriter, VideoCodec, VideoSettings};
+use crate::media::{AssetWriter, VideoCodec, VideoSettings};
 use crate::util::{cmtime_to_seconds, dict, num_i};
 
 #[derive(Clone, Debug, PartialEq)]

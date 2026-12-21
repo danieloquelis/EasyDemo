@@ -1,22 +1,19 @@
 //! Audio playback for the editor preview: mixes the project's tracks (with clip edits and
-//! volumes applied) into a temporary WAV and plays it with AVAudioPlayer.
+//! volumes applied) into a temporary WAV and plays it.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use easydemo_core::project::{Project, ProjectPaths};
-use objc2::rc::Retained;
-use objc2::AllocAnyThread;
-use objc2_avf_audio::AVAudioPlayer;
 
 use crate::export::mix_audio;
-use crate::media::pcm::{CHANNELS, SAMPLE_RATE};
-use crate::util::file_url;
+use crate::media::{CHANNELS, SAMPLE_RATE};
+use crate::sys::player::Player;
 
 pub struct PreviewAudio {
     dir: PathBuf,
     key: String,
-    player: Option<Retained<AVAudioPlayer>>,
+    player: Option<Player>,
     wav: PathBuf,
 }
 
@@ -56,32 +53,21 @@ impl PreviewAudio {
             return Ok(());
         }
         write_wav_f32(&self.wav, &pcm)?;
-        let url = file_url(&self.wav);
-        let player = unsafe { AVAudioPlayer::initWithContentsOfURL_error(AVAudioPlayer::alloc(), &url) }
-            .map_err(|e| anyhow::anyhow!("audio player: {}", e.localizedDescription()))?;
-        unsafe {
-            player.prepareToPlay();
-            if std::env::var_os("EASYDEMO_SNAPSHOT").is_some() {
-                player.setVolume(0.0); // silent self-tests
-            }
-        }
+        let silent = std::env::var_os("EASYDEMO_SNAPSHOT").is_some(); // self-tests
+        let player = Player::open(&self.wav, silent)?;
         self.player = Some(player);
         Ok(())
     }
 
     pub fn play_from(&mut self, t: f64) {
         if let Some(p) = &self.player {
-            unsafe {
-                p.setCurrentTime(t.max(0.0));
-                let ok = p.play();
-                log::debug!("preview audio play from {t:.2}s ok={ok} duration={:.2}s", p.duration());
-            }
+            p.play_from(t.max(0.0));
         }
     }
 
     pub fn stop(&mut self) {
         if let Some(p) = &self.player {
-            unsafe { p.pause() };
+            p.pause();
         }
     }
 }

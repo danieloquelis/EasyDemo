@@ -17,6 +17,7 @@ use objc2_core_video::{
 };
 use objc2_foundation::{NSArray, NSDictionary, NSString};
 
+use crate::media::Frame;
 use crate::util::{cmtime_seconds, cmtime_to_seconds, dict, file_url, ns, ns_error_string, num_b, num_f, num_i};
 
 fn cfkey(s: &objc2_core_foundation::CFString) -> &NSString {
@@ -63,20 +64,6 @@ pub fn media_info(path: &Path) -> anyhow::Result<MediaInfo> {
             None => (0, 0, 0.0),
         };
         Ok(MediaInfo { duration, width, height, fps, has_video: v.is_some(), has_audio: a.is_some() })
-    }
-}
-
-/// A decoded video frame.
-pub struct Frame {
-    pub pts: f64,
-    pub buffer: CFRetained<CVPixelBuffer>,
-}
-
-unsafe impl Send for Frame {}
-
-impl Clone for Frame {
-    fn clone(&self) -> Self {
-        Self { pts: self.pts, buffer: self.buffer.clone() }
     }
 }
 
@@ -160,56 +147,6 @@ impl Drop for VideoReader {
     }
 }
 
-/// Provides "the frame visible at time t" for monotonically increasing t, reopening the
-/// reader when seeking backwards or far forward.
-pub struct FrameCursor {
-    path: std::path::PathBuf,
-    reader: Option<VideoReader>,
-    current: Option<Frame>,
-    next: Option<Frame>,
-    eof: bool,
-}
-
-impl FrameCursor {
-    pub fn new(path: &Path) -> Self {
-        Self { path: path.to_path_buf(), reader: None, current: None, next: None, eof: false }
-    }
-
-    fn reopen(&mut self, t: f64) -> anyhow::Result<()> {
-        self.reader = Some(VideoReader::open(&self.path, (t - 0.05).max(0.0))?);
-        self.current = None;
-        self.next = None;
-        self.eof = false;
-        Ok(())
-    }
-
-    pub fn frame_at(&mut self, t: f64) -> anyhow::Result<Option<&Frame>> {
-        let need_reopen = match (&self.reader, &self.current) {
-            (None, _) => true,
-            (Some(_), Some(cur)) => t + 1e-4 < cur.pts || t - cur.pts > 3.0,
-            (Some(_), None) => false,
-        };
-        if need_reopen {
-            self.reopen(t)?;
-        }
-        loop {
-            if self.next.is_none() && !self.eof {
-                self.next = self.reader.as_mut().unwrap().next_frame()?;
-                if self.next.is_none() {
-                    self.eof = true;
-                }
-            }
-            match &self.next {
-                Some(n) if n.pts <= t + 1e-4 || self.current.is_none() => {
-                    self.current = self.next.take();
-                }
-                _ => break,
-            }
-        }
-        Ok(self.current.as_ref())
-    }
-}
-
 /// Decode an entire audio file into interleaved stereo f32 at 48 kHz.
 pub fn read_audio_pcm(path: &Path) -> anyhow::Result<Vec<f32>> {
     let asset = load_asset(path)?;
@@ -262,9 +199,4 @@ pub(crate) unsafe fn append_block(bb: &CMBlockBuffer, out: &mut Vec<f32>) {
             out.truncate(start);
         }
     }
-}
-
-#[allow(dead_code)]
-fn _ts(t: f64) -> objc2_core_media::CMTime {
-    cmtime_seconds(t)
 }

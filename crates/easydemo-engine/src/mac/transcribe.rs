@@ -17,8 +17,7 @@ use objc2_speech::{
     SFSpeechRecognizerAuthorizationStatus,
 };
 
-use crate::media::pcm::{CHANNELS, SAMPLE_RATE};
-use crate::media::reader::read_audio_pcm;
+use crate::media::{CHANNELS, SAMPLE_RATE, read_audio_pcm};
 use crate::util::{ns, ns_error_string};
 
 const RATE: f64 = 16_000.0;

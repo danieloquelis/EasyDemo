@@ -153,6 +153,7 @@ fn apply_step(scene: String, delay_ms: u64, cx: &mut App) {
                             }
                         });
                     }
+                    p if p.starts_with("scroll:") => debug_scroll(&p[7..], cx),
                     p if p.starts_with("mouse:") => debug_mouse(&p[6..], cx),
                     p if p.starts_with("snap:") => {
                         if let Ok(dir) = std::env::var("EASYDEMO_SNAPSHOT") {
@@ -199,6 +200,20 @@ fn schedule_snapshot(dir: String, cx: &mut App) {
         let _ = cx.update(|cx| cx.quit());
     })
     .detach();
+}
+
+/// `X:Y:DY` scrolls inside the editor window, for self-tests.
+fn debug_scroll(spec: &str, cx: &mut App) {
+    let n: Vec<f32> = spec.split(':').filter_map(|v| v.parse().ok()).collect();
+    let (&[x, y, dy], Some(h)) = (n.as_slice(), editor::debug_window()) else { return };
+    let _ = h.update(cx, |_, window, cx| {
+        let ev = gpui::ScrollEvent {
+            position: gpui::point(gpui::px(x), gpui::px(y)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(dy))),
+            ..Default::default()
+        };
+        window.dispatch_event(gpui::PlatformInput::Scroll(ev), cx);
+    });
 }
 
 /// `WINDOW:X:Y` clicks, `WINDOW:X:Y:X2:Y2` drags. Events go straight to our own window, so the

@@ -174,6 +174,28 @@ impl CamDelegate {
     }
 }
 
+/// A session with the camera as its input. Its configuration is still open, and it isn't running.
+/// Uses another camera when this one is gone.
+pub(crate) unsafe fn open_camera(device_id: &str) -> anyhow::Result<Retained<AVCaptureSession>> {
+    unsafe {
+        let device = AVCaptureDevice::deviceWithUniqueID(&NSString::from_str(device_id))
+            .or_else(|| list_cameras().first().and_then(|c| AVCaptureDevice::deviceWithUniqueID(&NSString::from_str(&c.id))))
+            .context("camera not found")?;
+        let session = AVCaptureSession::new();
+        session.beginConfiguration();
+        if session.canSetSessionPreset(AVCaptureSessionPreset1280x720) {
+            session.setSessionPreset(AVCaptureSessionPreset1280x720);
+        }
+        let input = AVCaptureDeviceInput::deviceInputWithDevice_error(&device)
+            .map_err(|e| anyhow!("camera input: {}", e.localizedDescription()))?;
+        if !session.canAddInput(&input) {
+            bail!("cannot add camera input");
+        }
+        session.addInput(&input);
+        Ok(session)
+    }
+}
+
 pub struct CameraRecorder {
     session: Retained<AVCaptureSession>,
     _delegate: Retained<CamDelegate>,
@@ -195,20 +217,7 @@ impl CameraRecorder {
             }
         }
         unsafe {
-            let device = AVCaptureDevice::deviceWithUniqueID(&NSString::from_str(device_id))
-                .or_else(|| list_cameras().first().and_then(|c| AVCaptureDevice::deviceWithUniqueID(&NSString::from_str(&c.id))))
-                .context("camera not found")?;
-            let session = AVCaptureSession::new();
-            session.beginConfiguration();
-            if session.canSetSessionPreset(AVCaptureSessionPreset1280x720) {
-                session.setSessionPreset(AVCaptureSessionPreset1280x720);
-            }
-            let input = AVCaptureDeviceInput::deviceInputWithDevice_error(&device)
-                .map_err(|e| anyhow!("camera input: {}", e.localizedDescription()))?;
-            if !session.canAddInput(&input) {
-                bail!("cannot add camera input");
-            }
-            session.addInput(&input);
+            let session = open_camera(device_id)?;
             let output = AVCaptureVideoDataOutput::new();
             let fmt = num_i(kCVPixelFormatType_32BGRA as i64);
             let key: &NSString = &*(kCVPixelBufferPixelFormatTypeKey as *const _ as *const NSString);

@@ -26,6 +26,8 @@ pub struct Settings {
     pub bar_position: Option<PanelPosition>,
     /// Where the controls shown while recording were dragged to; None = in place of the bar.
     pub controls_position: Option<PanelPosition>,
+    /// Where the camera preview was dragged to; None = next to the bar.
+    pub camera_position: Option<PanelPosition>,
 }
 
 /// Top left corner of a floating panel, relative to its display.
@@ -53,6 +55,7 @@ impl Default for Settings {
             fps: 60,
             bar_position: None,
             controls_position: None,
+            camera_position: None,
         }
     }
 }

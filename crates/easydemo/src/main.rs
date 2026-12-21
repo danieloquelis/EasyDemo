@@ -172,7 +172,8 @@ fn apply_step(scene: String, delay_ms: u64, cx: &mut App) {
                     }
                     p if p.starts_with("key:") => debug_keys(&p[4..], cx),
                     p if p.starts_with("scroll:") => debug_scroll(&p[7..], cx),
-                    p if p.starts_with("mouse:") => debug_mouse(&p[6..], cx),
+                    p if p.starts_with("mouse:") => debug_mouse(&p[6..], 1, cx),
+                    p if p.starts_with("double:") => debug_mouse(&p[7..], 2, cx),
                     p if p.starts_with("snap:") => {
                         if let Ok(dir) = std::env::var("EASYDEMO_SNAPSHOT") {
                             let name = p[5..].to_string();
@@ -185,6 +186,11 @@ fn apply_step(scene: String, delay_ms: u64, cx: &mut App) {
                         }
                     }
                     p if p.starts_with("ed.") => editor::debug_action(&p[3..], cx),
+                    // Pretend devices: self-tests never switch on the real ones.
+                    "devices" => cx.update_global::<AppState, _>(|s, _| {
+                        s.settings.camera = Some(recorder_ui::TEST_DEVICE.into());
+                        s.settings.mic = Some(recorder_ui::TEST_DEVICE.into());
+                    }),
                     "permissions" => recorder_ui::debug_permissions(cx),
                     "about" => platform::show_about(),
                     "acknowledgements" => platform::show_acknowledgements(),
@@ -262,7 +268,7 @@ fn debug_scroll(spec: &str, cx: &mut App) {
 
 /// `WINDOW:X:Y` clicks, `WINDOW:X:Y:X2:Y2` drags. Events go straight to our own window, so the
 /// real pointer never moves.
-fn debug_mouse(spec: &str, cx: &mut App) {
+fn debug_mouse(spec: &str, clicks: usize, cx: &mut App) {
     use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px};
     let mut it = spec.split(':');
     let name = it.next().unwrap_or("").to_string();
@@ -282,7 +288,7 @@ fn debug_mouse(spec: &str, cx: &mut App) {
             button: left,
             position: a,
             modifiers: Modifiers::default(),
-            click_count: 1,
+            click_count: clicks,
             first_mouse: false,
         }),
     ];
@@ -296,7 +302,7 @@ fn debug_mouse(spec: &str, cx: &mut App) {
         button: left,
         position: b,
         modifiers: Modifiers::default(),
-        click_count: 1,
+        click_count: clicks,
     }));
     let then_close = std::env::var_os("EASYDEMO_CLOSE_AFTER_MOUSE").is_some();
     cx.spawn(async move |cx| {

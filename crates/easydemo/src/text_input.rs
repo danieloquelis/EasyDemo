@@ -51,6 +51,12 @@ impl TextInput {
         }
     }
 
+    /// Typing replaces everything.
+    pub fn all_selected(mut self) -> Self {
+        self.selection = 0..self.text.len();
+        self
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }

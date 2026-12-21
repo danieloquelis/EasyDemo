@@ -55,6 +55,10 @@ pub struct RecordingHandle {
 #[derive(Default)]
 pub struct WindowHandles {
     pub bar: Option<AnyWindowHandle>,
+    /// Live camera picture.
+    pub camera: Option<AnyWindowHandle>,
+    /// Camera the preview was opened for, also when that failed.
+    pub camera_for: Option<String>,
     pub popover: Option<(PopoverKind, AnyWindowHandle)>,
     pub overlays: Vec<AnyWindowHandle>,
     pub hud: Option<AnyWindowHandle>,

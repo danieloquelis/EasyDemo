@@ -19,7 +19,7 @@ use easydemo_core::timeline::{SCENE_SECONDS, Timeline, Track};
 use easydemo_engine::composer::Composer;
 use easydemo_engine::render::create_yuv_pixel_buffer;
 use gpui::{
-    App, Bounds, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    App, Bounds, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Render, StatefulInteractiveElement, Styled,
     TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, point, prelude::*, px, size, surface,
 };
@@ -27,6 +27,7 @@ use objc2_core_foundation::CFRetained;
 use objc2_core_video::CVPixelBuffer;
 
 use crate::icons::{Icon, icon};
+use crate::text_input::{InputEvent, TextInput};
 use crate::theme::*;
 use crate::widgets::{Handler, tip};
 
@@ -204,6 +205,15 @@ pub struct Editor {
     audio: easydemo_engine::preview_audio::PreviewAudio,
     /// The sound drawn on the clips, once it has been read.
     waveform: Option<Rc<easydemo_engine::waveform::Waveform>>,
+    renaming: Option<Renaming>,
+    /// The mouse button went down on the empty part of the top bar.
+    moving: bool,
+}
+
+/// The project name while it is being typed.
+struct Renaming {
+    input: Entity<TextInput>,
+    _subscriptions: [gpui::Subscription; 2],
 }
 
 pub fn open_editor(dir: PathBuf, cx: &mut App) {
@@ -261,11 +271,13 @@ impl Editor {
         let export = ExportState::for_recording(project.recording.width, project.recording.height);
         // Never lose the last edit, and never leave the user without a window.
         cx.on_release(|this, cx| {
+            this.keep_name(cx);
             this.save_now();
             crate::recorder_ui::open_bar(cx);
         })
         .detach();
-        cx.on_app_quit(|this, _| {
+        cx.on_app_quit(|this, cx| {
+            this.keep_name(cx);
             this.save_now();
             async {}
         })
@@ -306,6 +318,8 @@ impl Editor {
             focused_once: false,
             audio: easydemo_engine::preview_audio::PreviewAudio::new(&audio_dir),
             waveform: None,
+            renaming: None,
+            moving: false,
         };
         this.load_faces(cx);
         this.load_waveform(cx);
@@ -686,7 +700,8 @@ impl Editor {
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.captions.is_typing(window, cx) {
+        let renaming = self.renaming.as_ref().is_some_and(|r| r.input.read(cx).focus.is_focused(window));
+        if renaming || self.captions.is_typing(window, cx) {
             return; // the letters belong to the text field
         }
         let k = &ev.keystroke;
@@ -782,6 +797,65 @@ impl Editor {
         }
     }
 
+    fn render_name(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let name = div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).px(px(8.)).py(px(4.)).rounded(px(7.));
+        match &self.renaming {
+            Some(r) => div().w(px(340.)).child(r.input.clone()).into_any_element(),
+            None => name
+                .id("project-name")
+                .max_w(px(420.))
+                .truncate()
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .cursor_text()
+                .hover(|s| s.bg(c(CONTROL_BG)))
+                .tooltip(tip("Rename"))
+                .child(self.project.name.clone())
+                .on_click(cx.listener(|this, _, window, cx| this.start_renaming(window, cx)))
+                .into_any_element(),
+        }
+    }
+
+    /// Whether the name changed.
+    fn set_name(&mut self, name: String) -> bool {
+        let name = name.trim();
+        let changed = !name.is_empty() && name != self.project.name;
+        if changed {
+            self.project.name = name.to_string();
+        }
+        changed
+    }
+
+    /// Keep a name that is still being typed when the window closes or the app quits.
+    fn keep_name(&mut self, cx: &App) {
+        if let Some(r) = self.renaming.take() {
+            self.save_scheduled |= self.set_name(r.input.read(cx).text().to_string());
+        }
+    }
+
+    fn start_renaming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| TextInput::new(self.project.name.clone(), cx).all_selected());
+        let focus = input.read(cx).focus.clone();
+        let events = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
+            this.finish_renaming(matches!(ev, InputEvent::Submit), window, cx);
+        });
+        let blur = cx.on_blur(&focus, window, |this, window, cx| this.finish_renaming(true, window, cx));
+        focus.focus(window, cx);
+        self.renaming = Some(Renaming { input, _subscriptions: [events, blur] });
+        cx.notify();
+    }
+
+    fn finish_renaming(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(r) = self.renaming.take() else { return };
+        if r.input.read(cx).focus.is_focused(window) {
+            self.focus.clone().focus(window, cx);
+        }
+        if keep && self.set_name(r.input.read(cx).text().to_string()) {
+            self.schedule_save(cx);
+        }
+        cx.notify();
+    }
+
     fn render_topbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let can_undo = !self.undo.is_empty();
         let can_redo = !self.redo.is_empty();
@@ -801,9 +875,27 @@ impl Editor {
                     .items_center()
                     .gap(px(8.))
                     .child(icon(Icon::Record).size(px(16.)).text_color(c(ACCENT_SOFT)))
-                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(self.project.name.clone())),
+                    .child(self.render_name(cx)),
             )
-            .child(div().flex_1())
+            .child(
+                // Acts like a normal title bar.
+                div()
+                    .id("title-space")
+                    .flex_1()
+                    .h_full()
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.moving = true))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.moving = false))
+                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, _| {
+                        if std::mem::take(&mut this.moving) && ev.dragging() && !crate::platform::is_self_test() {
+                            window.start_window_move();
+                        }
+                    }))
+                    .on_click(|ev, window, _| {
+                        if ev.click_count() == 2 {
+                            window.titlebar_double_click();
+                        }
+                    }),
+            )
             .child(
                 top_icon("undo", Icon::Undo, can_undo).on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
             )

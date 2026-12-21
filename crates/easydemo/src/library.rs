@@ -1,6 +1,6 @@
 //! Recordings library (projects folder).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use easydemo_core::project::PROJECT_EXT;
@@ -12,6 +12,12 @@ pub fn open_library(cx: &mut App) {
     let dir = cx.global::<AppState>().settings.library_dir();
     std::fs::create_dir_all(&dir).ok();
     crate::platform::open_path(&dir);
+}
+
+/// The name given in the editor, or else the name of the folder.
+fn name_of(dir: &Path) -> String {
+    easydemo_core::project::Project::name_in(dir)
+        .unwrap_or_else(|| dir.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())
 }
 
 /// Most recent projects, newest first, as (name, path).
@@ -30,6 +36,6 @@ pub fn recent(state: &AppState, max: usize) -> Vec<(String, PathBuf)> {
     all.sort_by(|a, b| b.0.cmp(&a.0));
     all.into_iter()
         .take(max)
-        .map(|(_, p)| (p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), p))
+        .map(|(_, p)| (name_of(&p), p))
         .collect()
 }

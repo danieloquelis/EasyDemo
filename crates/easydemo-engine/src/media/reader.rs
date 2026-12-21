@@ -246,7 +246,8 @@ pub fn read_audio_pcm(path: &Path) -> anyhow::Result<Vec<f32>> {
     }
 }
 
-unsafe fn append_block(bb: &CMBlockBuffer, out: &mut Vec<f32>) {
+/// Add the 32-bit float samples of a block to `out`.
+pub(crate) unsafe fn append_block(bb: &CMBlockBuffer, out: &mut Vec<f32>) {
     unsafe {
         let len = bb.data_length();
         if len == 0 {

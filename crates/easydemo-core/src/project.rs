@@ -112,6 +112,16 @@ impl Project {
         Ok(serde_json::from_value(v)?)
     }
 
+    /// Only the name of the project in `dir`, without reading its style and timeline.
+    pub fn name_in(dir: &Path) -> Option<String> {
+        #[derive(Deserialize)]
+        struct Named {
+            name: String,
+        }
+        let data = std::fs::read(dir.join(PROJECT_FILE)).ok()?;
+        serde_json::from_slice::<Named>(&data).ok().map(|n| n.name).filter(|n| !n.trim().is_empty())
+    }
+
     pub fn save(&self, dir: &Path) -> anyhow::Result<()> {
         std::fs::create_dir_all(dir)?;
         let tmp = dir.join(".project.json.tmp");

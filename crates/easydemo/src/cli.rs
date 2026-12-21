@@ -29,6 +29,14 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
             println!("screen: {}", crate::platform::screen_access_granted());
             println!("camera: {:?}", camera_permission());
             println!("microphone: {:?}", microphone_permission());
+            // Prepared but not switched on.
+            use easydemo_engine::preview::{CameraPreview, MicMeter};
+            for c in easydemo_engine::camera::list_cameras() {
+                println!("{}: {}", c.name, CameraPreview::new(&c.id).map_or_else(|e| format!("{e:#}"), |_| "ready".into()));
+            }
+            for m in easydemo_engine::content::list_microphones() {
+                println!("{}: {}", m.name, MicMeter::new(&m.id).map_or_else(|e| format!("{e:#}"), |_| "ready".into()));
+            }
             Ok(())
         }
         // Needs the app bundle: open -n -W EasyDemo.app --args transcribe DIR [LANG]

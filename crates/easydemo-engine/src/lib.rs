@@ -9,6 +9,7 @@ pub mod util;
 pub mod render;
 pub mod composer;
 pub mod export;
+pub mod preview;
 pub mod preview_audio;
 pub mod synth;
 pub mod vision;

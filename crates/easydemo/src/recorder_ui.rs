@@ -3,10 +3,12 @@
 use gpui::BorrowAppContext;
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use easydemo_engine::camera::{camera_permission, microphone_permission};
 use easydemo_engine::capture::RecordOptions;
 use easydemo_engine::content::WindowInfo;
+use easydemo_engine::preview::{CameraPreview, Level, MicMeter};
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, DisplayId, FontWeight, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, PlatformDisplay, Point, Render, StatefulInteractiveElement,
@@ -117,6 +119,7 @@ pub fn open_bar(cx: &mut App) {
 
 pub fn close_bar(cx: &mut App) {
     close_popover(cx);
+    close_camera_preview(cx);
     cx.global::<AppState>().settings.save();
     if let Some(h) = cx.update_global::<AppState, _>(|s, _| s.windows.bar.take()) {
         close_window(h, cx);
@@ -127,6 +130,9 @@ pub struct RecordBar {
     styled: bool,
     focus: gpui::FocusHandle,
     grab: Rc<Cell<Grab>>,
+    /// Microphone the meter was opened for, also when that failed.
+    meter_for: Option<String>,
+    meter: Option<gpui::Entity<Meter>>,
 }
 
 /// Dragging a floating panel with the mouse. It can start anywhere, also on a button, so a press only becomes
@@ -141,9 +147,26 @@ enum Grab {
 
 impl RecordBar {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe_global::<AppState>(|_, cx| cx.notify()).detach();
+        cx.observe_global::<AppState>(|this, cx| {
+            this.sync_meter(cx);
+            sync_camera_preview(cx);
+            cx.notify();
+        })
+        .detach();
         remember_position(window, cx, |s| &mut s.bar_position);
-        Self { styled: false, focus: cx.focus_handle(), grab: Rc::default() }
+        let mut this = Self { styled: false, focus: cx.focus_handle(), grab: Rc::default(), meter_for: None, meter: None };
+        this.sync_meter(cx);
+        cx.defer(sync_camera_preview);
+        this
+    }
+
+    /// Listen to the chosen microphone while the bar is open.
+    fn sync_meter(&mut self, cx: &mut Context<Self>) {
+        let wanted = cx.global::<AppState>().settings.mic.clone().filter(|id| may_preview(id, microphone_permission));
+        if self.meter_for != wanted {
+            self.meter = wanted.as_ref().and_then(|id| Meter::open(id, cx));
+            self.meter_for = wanted;
+        }
     }
 }
 
@@ -207,6 +230,174 @@ fn remember_position<T: 'static>(window: &mut Window, cx: &mut Context<T>, slot:
         }
     })
     .detach();
+}
+
+// ───────────────────────────── checking camera and microphone ─────────────────────────────
+
+/// Id of the pretend camera and microphone in self-tests.
+pub const TEST_DEVICE: &str = "test-device";
+
+const CAMERA_SIZE: f32 = 240.0;
+
+/// Without permission nothing is opened: it is asked for when a device is picked.
+fn may_preview(id: &str, permission: fn() -> Option<bool>) -> bool {
+    if platform::is_self_test() { id == TEST_DEVICE } else { permission() == Some(true) }
+}
+
+/// The moving bar under the microphone's name.
+struct Meter {
+    /// None in self-tests.
+    mic: Option<MicMeter>,
+    level: Level,
+}
+
+impl Meter {
+    fn open(id: &str, cx: &mut App) -> Option<gpui::Entity<Self>> {
+        let mic = if platform::is_self_test() {
+            None
+        } else {
+            match MicMeter::new(id) {
+                Ok(m) => {
+                    m.start();
+                    Some(m)
+                }
+                Err(e) => {
+                    log::warn!("microphone level: {e:#}");
+                    return None;
+                }
+            }
+        };
+        Some(cx.new(|cx| {
+            cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+                let began = Instant::now();
+                let mut last = began;
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(33)).await;
+                    let dt = last.elapsed().as_secs_f32();
+                    last = Instant::now();
+                    let alive = this.update(cx, |this, cx| {
+                        let peak = match &this.mic {
+                            Some(m) => m.take_peak(),
+                            None => 0.1 * (began.elapsed().as_secs_f32() * 2.0).sin().max(0.0),
+                        };
+                        let before = this.level;
+                        this.level.update(peak, dt);
+                        // Redraw only when it moves.
+                        if this.level != before {
+                            cx.notify();
+                        }
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            Self { mic, level: Level::default() }
+        }))
+    }
+}
+
+impl Render for Meter {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let part = |w: f32, alpha: f32| {
+            div().absolute().left_0().top_0().h_full().w(gpui::relative(w)).rounded_full().bg(white(alpha))
+        };
+        div()
+            .relative()
+            .w_full()
+            .h(px(3.))
+            .rounded_full()
+            .bg(white(0.1))
+            .child(part(self.level.recent, 0.22))
+            .child(part(self.level.now, 0.7))
+    }
+}
+
+/// Live picture of the chosen camera, shown while the bar is open.
+struct CameraWindow {
+    styled: bool,
+    grab: Rc<Cell<Grab>>,
+    /// Switches the camera off when the window closes. None in self-tests.
+    _camera: Option<CameraPreview>,
+}
+
+/// Open, change or close the camera preview to match the settings.
+fn sync_camera_preview(cx: &mut App) {
+    let s = cx.global::<AppState>();
+    let open = s.windows.bar.is_some();
+    let wanted = s.settings.camera.clone().filter(|id| open && may_preview(id, camera_permission));
+    if s.windows.camera_for == wanted {
+        return;
+    }
+    close_camera_preview(cx);
+    if let Some(id) = wanted {
+        cx.update_global::<AppState, _>(|s, _| s.windows.camera_for = Some(id.clone()));
+        open_camera_preview(id, cx);
+    }
+}
+
+fn open_camera_preview(id: String, cx: &mut App) {
+    let camera = if platform::is_self_test() {
+        None
+    } else {
+        match CameraPreview::new(&id) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                log::warn!("camera preview: {e:#}");
+                return;
+            }
+        }
+    };
+    let panel = size(px(CAMERA_SIZE), px(CAMERA_SIZE));
+    let (origin, display) = match saved_place(cx.global::<AppState>().settings.camera_position, panel, cx) {
+        Some((origin, d)) => (origin, Some(d.id())),
+        None => {
+            let place = bar_place(cx);
+            (beside_bar(&place, place.bar.center().x, panel, px(36.)).0, place.display)
+        }
+    };
+    let mut opts = panel_options(Bounds { origin, size: panel }, display, WindowBackgroundAppearance::Transparent, false);
+    opts.is_movable = true;
+    cx.open_window(opts, move |window, cx| {
+        let handle = window.window_handle();
+        let layer = camera.as_ref().map(|c| c.layer()).unwrap_or_else(platform::test_picture);
+        platform::cover_with_layer(window, layer);
+        if let Some(c) = &camera {
+            c.start();
+        }
+        if cx.global::<AppState>().windows.camera_for.as_ref() == Some(&id) {
+            cx.update_global::<AppState, _>(|s, _| s.windows.camera = Some(handle));
+        } else {
+            close_window(handle, cx); // changed while it was opening
+        }
+        cx.new(|cx| {
+            remember_position(window, cx, |s| &mut s.camera_position);
+            CameraWindow { styled: false, grab: Rc::default(), _camera: camera }
+        })
+    })
+    .detach_and_log_err(cx);
+}
+
+fn close_camera_preview(cx: &mut App) {
+    let open = cx.update_global::<AppState, _>(|s, _| {
+        s.windows.camera_for = None;
+        s.windows.camera.take()
+    });
+    if let Some(h) = open {
+        close_window(h, cx);
+    }
+}
+
+impl Render for CameraWindow {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        if !self.styled {
+            platform::style_panel(window, &PanelStyle { radius: 76.0, level: Some(LEVEL_BAR), ..Default::default() });
+            self.styled = true;
+        }
+        // Seen until the first picture arrives.
+        div().size_full().bg(c(GLASS_TINT)).child(drag_area(&self.grab))
+    }
 }
 
 fn mode_button(id: &'static str, i: Icon, label: &'static str, active: bool, mode: Mode) -> impl IntoElement {
@@ -336,14 +527,21 @@ impl Render for RecordBar {
                         PopoverKind::Camera,
                         open == Some(PopoverKind::Camera),
                     ))
-                    .child(source_button(
-                        "mic",
-                        if mic_on { Icon::Mic } else { Icon::MicOff },
-                        mic_label,
-                        mic_on,
-                        PopoverKind::Mic,
-                        open == Some(PopoverKind::Mic),
-                    ))
+                    .child(
+                        div()
+                            .relative()
+                            .child(source_button(
+                                "mic",
+                                if mic_on { Icon::Mic } else { Icon::MicOff },
+                                mic_label,
+                                mic_on,
+                                PopoverKind::Mic,
+                                open == Some(PopoverKind::Mic),
+                            ))
+                            .children(
+                                self.meter.clone().map(|m| div().absolute().left(px(12.)).right(px(12.)).bottom(px(5.)).child(m)),
+                            ),
+                    )
                     .child(source_button(
                         "sound",
                         if sound_on { Icon::ScreenAudio } else { Icon::ScreenAudioOff },
@@ -1634,7 +1832,7 @@ impl Render for Notice {
 
 /// Ask for camera access when a camera is picked; explain if it was denied.
 fn ensure_camera_permission(cx: &mut App) {
-    use easydemo_engine::camera::{camera_permission, request_camera_permission};
+    use easydemo_engine::camera::request_camera_permission;
     match camera_permission() {
         Some(true) => {}
         Some(false) => show_notice(
@@ -1645,12 +1843,13 @@ fn ensure_camera_permission(cx: &mut App) {
         None => {
             cx.spawn(async move |cx| {
                 let granted = cx.background_executor().spawn(async move { request_camera_permission() }).await;
-                if !granted {
-                    let _ = cx.update(|cx| {
+                let _ = cx.update(|cx| {
+                    if !granted {
                         show_notice("Camera access was denied.", Some(NoticeAction::CameraSettings), cx);
-                        cx.update_global::<AppState, _>(|s, _| s.settings.camera = None);
-                    });
-                }
+                    }
+                    // Also starts the preview when it was granted.
+                    cx.update_global::<AppState, _>(|s, _| if !granted { s.settings.camera = None });
+                });
             })
             .detach();
         }
@@ -1659,7 +1858,7 @@ fn ensure_camera_permission(cx: &mut App) {
 
 /// Ask for microphone access when one is picked; explain if it was denied.
 fn ensure_microphone_permission(cx: &mut App) {
-    use easydemo_engine::camera::{microphone_permission, request_microphone_permission};
+    use easydemo_engine::camera::request_microphone_permission;
     match microphone_permission() {
         Some(true) => {}
         Some(false) => show_notice(
@@ -1670,12 +1869,13 @@ fn ensure_microphone_permission(cx: &mut App) {
         None => {
             cx.spawn(async move |cx| {
                 let granted = cx.background_executor().spawn(async move { request_microphone_permission() }).await;
-                if !granted {
-                    let _ = cx.update(|cx| {
+                let _ = cx.update(|cx| {
+                    if !granted {
                         show_notice("Microphone access was denied.", Some(NoticeAction::MicrophoneSettings), cx);
-                        cx.update_global::<AppState, _>(|s, _| s.settings.mic = None);
-                    });
-                }
+                    }
+                    // Also starts the preview when it was granted.
+                    cx.update_global::<AppState, _>(|s, _| if !granted { s.settings.mic = None });
+                });
             })
             .detach();
         }
@@ -1720,6 +1920,7 @@ pub fn debug_window(name: &str, cx: &App) -> Option<AnyWindowHandle> {
         "popover" => w.popover.map(|p| p.1),
         "overlay" => w.overlays.first().copied(),
         "hud" => w.hud,
+        "camera" => w.camera,
         _ => None,
     }
 }

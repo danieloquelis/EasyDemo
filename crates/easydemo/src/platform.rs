@@ -108,6 +108,37 @@ fn with_window_later(window: &gpui::Window, f: impl FnOnce(*mut AnyObject) + Sen
     });
 }
 
+/// Fill a window with a layer, above everything GPUI draws in it.
+pub fn cover_with_layer(window: &gpui::Window, layer: Retained<AnyObject>) {
+    let layer = Retained::into_raw(layer) as usize;
+    with_window_later(window, move |win| unsafe {
+        let Some(layer) = Retained::from_raw(layer as *mut AnyObject) else { return };
+        let content: *mut AnyObject = msg_send![win, contentView];
+        let _: () = msg_send![content, setWantsLayer: Bool::YES];
+        let bounds: NSRect = msg_send![content, bounds];
+        let _: () = msg_send![&*layer, setFrame: bounds];
+        let _: () = msg_send![&*layer, setZPosition: 1.0f64];
+        let host: *mut AnyObject = msg_send![content, layer];
+        let _: () = msg_send![host, addSublayer: &*layer];
+    });
+}
+
+/// Stands in for the camera picture in self-tests.
+pub fn test_picture() -> Retained<AnyObject> {
+    unsafe {
+        let layer: Retained<AnyObject> = msg_send![objc2::class!(CAGradientLayer), layer];
+        let color = |r: f64, g: f64, b: f64| objc2_core_graphics::CGColor::new_generic_rgb(r, g, b, 1.0);
+        let (a, b) = (color(0.2, 0.5, 1.0), color(1.0, 0.4, 0.3));
+        let list: Retained<AnyObject> = msg_send![objc2::class!(NSMutableArray), array];
+        for c in [&a, &b] {
+            let c: *const objc2_core_graphics::CGColor = &**c;
+            let _: () = msg_send![&*list, addObject: c.cast::<AnyObject>()];
+        }
+        let _: () = msg_send![&*layer, setColors: &*list];
+        layer
+    }
+}
+
 /// Move a window by some points, down and to the right.
 pub fn move_window_by(window: &gpui::Window, dx: f64, dy: f64) {
     with_window_later(window, move |win| unsafe {

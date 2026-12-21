@@ -136,6 +136,13 @@ jobs:
           echo ""
           echo "Available signing identities:"
           security find-identity -v "$KEYCHAIN_PATH"
+          # Stop before the long build when a certificate is missing or has expired.
+          for name in "Apple Distribution" "Installer"; do
+            if ! security find-identity -v "$KEYCHAIN_PATH" | grep -q "$name"; then
+              echo "::error::No valid \"$name\" certificate. Renew it and update CERTIFICATES_P12, CERTIFICATES_PASSWORD and MACOS_PROVISION_PROFILE_BASE64."
+              exit 1
+            fi
+          done
 
       - name: Bump version
         id: version

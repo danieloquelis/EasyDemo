@@ -522,6 +522,13 @@ pub(crate) fn read_rows(p: &Picture, mut f: impl FnMut(&[u8])) -> anyhow::Result
     Ok(())
 }
 
+/// Copy a picture's BGRA bytes, for showing it in a window. (The type is only a box for the bytes.)
+pub fn picture_to_bgra(p: &Picture) -> anyhow::Result<image::RgbaImage> {
+    let mut out = Vec::with_capacity(p.width as usize * p.height as usize * 4);
+    read_rows(p, |row| out.extend_from_slice(row))?;
+    image::RgbaImage::from_raw(p.width, p.height, out).context("image size")
+}
+
 /// Copy a picture into an RGBA image (for PNG snapshots / tests).
 pub fn pixel_buffer_to_rgba(p: &Picture) -> anyhow::Result<image::RgbaImage> {
     let mut out = Vec::with_capacity(p.width as usize * p.height as usize * 4);

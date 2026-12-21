@@ -1,0 +1,2 @@
+// The icon of the program file, the windows and the icon beside the clock (number 1, see win/menubar.rs).
+1 ICON "EasyDemo.ico"

@@ -1,8 +1,10 @@
-//! Persistent user settings (~/Library/Application Support/EasyDemo/settings.json).
+//! Persistent user settings (`settings.json` in [`support_dir`]).
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+pub use crate::platform::support_dir;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -63,12 +65,6 @@ impl Default for Settings {
     }
 }
 
-/// Where settings, presets and background pictures live.
-pub fn support_dir() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    home.join("Library/Application Support/EasyDemo")
-}
-
 fn path() -> PathBuf {
     support_dir().join("settings.json")
 }
@@ -117,7 +113,7 @@ impl Settings {
         if let Some(dir) = std::env::var_os("EASYDEMO_LIBRARY") {
             return dir.into();
         }
-        self.output_dir.clone().unwrap_or_else(easydemo_core::project::default_library_dir)
+        self.output_dir.clone().unwrap_or_else(crate::platform::default_library_dir)
     }
 }
 

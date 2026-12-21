@@ -17,7 +17,7 @@ use gpui::{
 };
 
 use crate::icons::{Icon, icon};
-use crate::platform::{self, PanelStyle};
+use crate::platform::{self, CameraView, PanelStyle, Space, words};
 use crate::state::{AppState, Mode, PopoverKind, RecCmd, Selection, spawn_recording};
 use crate::settings::{PanelPosition, Settings};
 use crate::theme::*;
@@ -43,9 +43,10 @@ fn primary_bounds(cx: &App) -> Bounds<Pixels> {
     cx.primary_display().map(|d| d.bounds()).unwrap_or(Bounds { origin: point(px(0.), px(0.)), size: size(px(1512.), px(982.)) })
 }
 
+/// `bounds` count from the corner of the display.
 fn panel_options(bounds: Bounds<Pixels>, display: Option<DisplayId>, bg: WindowBackgroundAppearance, focus: bool) -> WindowOptions {
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(WindowBounds::Windowed(platform::from_display(bounds, display))),
         titlebar: None,
         focus,
         show: true,
@@ -83,7 +84,7 @@ fn bar_place(cx: &App) -> BarPlace {
 /// Where a panel was left, unless that display has been unplugged.
 fn saved_place(p: Option<PanelPosition>, s: gpui::Size<Pixels>, cx: &App) -> Option<(Point<Pixels>, Rc<dyn PlatformDisplay>)> {
     let p = p?;
-    let d = cx.displays().into_iter().find(|d| u64::from(d.id()) == p.display)?;
+    let d = cx.displays().into_iter().find(|d| platform::display_key(d.as_ref()) == p.display)?;
     Some((keep_on_screen(point(px(p.x), px(p.y)), s, d.bounds().size), d))
 }
 
@@ -219,7 +220,7 @@ fn drag_area(grab: &Rc<Cell<Grab>>) -> impl IntoElement + use<> {
                     g.set(Grab::Dragging(from));
                     close_popover(cx);
                     if !platform::is_self_test() {
-                        window.start_window_move();
+                        platform::start_window_move(window);
                     }
                 }
             });
@@ -246,13 +247,13 @@ fn drag_area(grab: &Rc<Cell<Grab>>) -> impl IntoElement + use<> {
 
 /// Remember where a panel is dragged to. Written to disk when it closes or the app quits.
 fn remember_position<T: 'static>(window: &mut Window, cx: &mut Context<T>, slot: fn(&mut Settings) -> &mut Option<PanelPosition>) {
-    let mut last = window.bounds().origin;
+    let mut last = platform::on_display(window, cx);
     cx.observe_window_bounds(window, move |_, window, cx| {
-        let at = window.bounds().origin;
+        let at = platform::on_display(window, cx);
         let Some(display) = window.display(cx) else { return };
         if at != last {
             last = at;
-            let p = PanelPosition { display: display.id().into(), x: at.x.into(), y: at.y.into() };
+            let p = PanelPosition { display: platform::display_key(display.as_ref()), x: at.x.into(), y: at.y.into() };
             cx.update_global::<AppState, _>(|s, _| *slot(&mut s.settings) = Some(p));
         }
     })
@@ -265,6 +266,7 @@ fn remember_position<T: 'static>(window: &mut Window, cx: &mut Context<T>, slot:
 pub const TEST_DEVICE: &str = "test-device";
 
 const CAMERA_SIZE: f32 = 240.0;
+pub const CAMERA_RADIUS: f32 = 76.0;
 
 /// Without permission nothing is opened: it is asked for when a device is picked.
 fn may_preview(id: &str, permission: fn() -> Option<bool>) -> bool {
@@ -345,8 +347,7 @@ impl Render for Meter {
 struct CameraWindow {
     styled: bool,
     grab: Rc<Cell<Grab>>,
-    /// Switches the camera off when the window closes. None in self-tests.
-    _camera: Option<CameraPreview>,
+    view: CameraView,
 }
 
 /// Open, change or close the camera preview to match the settings.
@@ -388,11 +389,6 @@ fn open_camera_preview(id: String, cx: &mut App) {
     opts.is_movable = true;
     cx.open_window(opts, move |window, cx| {
         let handle = window.window_handle();
-        let layer = camera.as_ref().map(|c| c.layer()).unwrap_or_else(platform::test_picture);
-        platform::cover_with_layer(window, layer);
-        if let Some(c) = &camera {
-            c.start();
-        }
         if cx.global::<AppState>().windows.camera_for.as_ref() == Some(&id) {
             cx.update_global::<AppState, _>(|s, _| s.windows.camera = Some(handle));
         } else {
@@ -400,7 +396,7 @@ fn open_camera_preview(id: String, cx: &mut App) {
         }
         cx.new(|cx| {
             remember_position(window, cx, |s| &mut s.camera_position);
-            CameraWindow { styled: false, grab: Rc::default(), _camera: camera }
+            CameraWindow { styled: false, grab: Rc::default(), view: CameraView::new(window, camera, cx) }
         })
     })
     .detach_and_log_err(cx);
@@ -419,11 +415,16 @@ fn close_camera_preview(cx: &mut App) {
 impl Render for CameraWindow {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         if !self.styled {
-            platform::style_panel(window, &PanelStyle { radius: 76.0, level: Some(LEVEL_BAR), ..Default::default() });
+            platform::style_panel(window, &PanelStyle { radius: CAMERA_RADIUS.into(), level: Some(LEVEL_BAR), ..Default::default() });
             self.styled = true;
         }
         // Seen until the first picture arrives.
-        div().size_full().bg(c(GLASS_TINT)).child(drag_area(&self.grab))
+        div()
+            .size_full()
+            .rounded(px(CAMERA_RADIUS))
+            .bg(c(GLASS_TINT))
+            .child(drag_area(&self.grab))
+            .children(self.view.element(window))
     }
 }
 
@@ -474,7 +475,7 @@ fn source_button(
                 .child(label),
         )
         .on_click(move |ev, window, cx| {
-            let x = window.bounds().origin.x + ev.position().x;
+            let x = platform::on_display(window, cx).x + ev.position().x;
             toggle_popover(kind, x, cx);
         })
 }
@@ -526,7 +527,7 @@ impl Render for RecordBar {
                     .cursor_pointer()
                     .child(icon(Icon::Close).size(px(14.)).text_color(c(0x1c1c1e)))
                     .on_click(|_, _, cx| {
-                        // The app stays in the menu bar.
+                        // The app stays in the menu bar or beside the clock.
                         cancel_selection(cx);
                         close_bar(cx);
                     }),
@@ -594,7 +595,7 @@ impl Render for RecordBar {
                     .child(icon(Icon::Folder).size(px(24.)).text_color(white(0.85)))
                     .when(open == Some(PopoverKind::Library), |d| d.bg(white(0.12)))
                     .on_click(|ev, window, cx| {
-                        let x = window.bounds().origin.x + ev.position().x;
+                        let x = platform::on_display(window, cx).x + ev.position().x;
                         toggle_popover(PopoverKind::Library, x, cx);
                     }),
             )
@@ -613,7 +614,7 @@ impl Render for RecordBar {
                     .child(icon(Icon::Settings).size(px(24.)).text_color(white(0.85)))
                     .child(icon(Icon::ChevronDown).size(px(16.)).text_color(white(0.75)))
                     .on_click(|ev, window, cx| {
-                        let x = window.bounds().origin.x + ev.position().x;
+                        let x = platform::on_display(window, cx).x + ev.position().x;
                         toggle_popover(PopoverKind::Settings, x, cx);
                     }),
             )
@@ -674,7 +675,7 @@ fn popover_size(kind: PopoverKind, s: &AppState) -> (f32, f32) {
         PopoverKind::Library => {
             (360.0, 20.0 + 26.0 + 40.0 * (crate::library::recent(s, 8).len().max(1) as f32 + 1.0) + 14.0)
         }
-        PopoverKind::Settings => (310.0, 420.0),
+        PopoverKind::Settings => (310.0, if platform::HAS_DOCK { 420.0 } else { 376.0 }),
     }
 }
 
@@ -711,7 +712,7 @@ fn open_popover(kind: PopoverKind, anchor_x: Pixels, cx: &mut App) {
 /// Resize the open popover to fit its content (e.g. after toggling "From all apps").
 fn refit_popover(cx: &mut App) {
     let Some((kind, h)) = cx.global::<AppState>().windows.popover else { return };
-    let (w, hh) = popover_size(kind, cx.global::<AppState>());
+    let (_, hh) = popover_size(kind, cx.global::<AppState>());
     cx.defer(move |cx| {
         let _ = h.update(cx, |view, window, cx| {
             let below = view.downcast::<Popover>().is_ok_and(|p| p.read(cx).below);
@@ -719,11 +720,7 @@ fn refit_popover(cx: &mut App) {
                 return;
             }
             // Keep the edge next to the bar in place.
-            if below {
-                platform::set_height_below_top(window, hh as f64);
-            } else {
-                window.resize(size(px(w), px(hh)));
-            }
+            platform::set_panel_height(window, hh, below);
         });
     });
 }
@@ -914,7 +911,7 @@ impl Render for Popover {
                     }));
                 }
                 col.child(div().py(px(4.)).child(divider())).child(
-                    menu_row("library-finder", "Show in Finder".into(), false).on_click(|_, _, cx| {
+                    menu_row("library-finder", words::REVEAL.into(), false).on_click(|_, _, cx| {
                         close_popover(cx);
                         crate::library::open_library(cx);
                     }),
@@ -955,12 +952,14 @@ impl Render for Popover {
                         st.hide_desktop_icons,
                         Rc::new(|v, _, cx| update_settings(cx, |st| st.hide_desktop_icons = v)),
                     ))
-                    .child(toggle_row(
-                        "hide-dock",
-                        "Hide Dock Icon",
-                        st.hide_dock_icon,
-                        Rc::new(|v, _, cx| update_settings(cx, |st| st.hide_dock_icon = v)),
-                    ))
+                    .children(platform::HAS_DOCK.then(|| {
+                        toggle_row(
+                            "hide-dock",
+                            "Hide Dock Icon",
+                            st.hide_dock_icon,
+                            Rc::new(|v, _, cx| update_settings(cx, |st| st.hide_dock_icon = v)),
+                        )
+                    }))
                     .child(toggle_row(
                         "highlight",
                         "Highlight Recorded Area",
@@ -1015,12 +1014,12 @@ pub fn show_overlays(cx: &mut App) {
         let did = d.id();
         let bounds = Bounds { origin: point(px(0.), px(0.)), size: b.size };
         let opts = panel_options(bounds, Some(did), WindowBackgroundAppearance::Transparent, false);
-        let origin = b.origin;
+        let space = platform::space(d.as_ref());
         let cg_id = u64::from(did) as u32;
         cx.open_window(opts, move |window, cx| {
             let handle = window.window_handle();
             cx.update_global::<AppState, _>(|s, _| s.windows.overlays.push(handle));
-            cx.new(|cx| Overlay::new(cg_id, origin, cx))
+            cx.new(|cx| Overlay::new(cg_id, space, cx))
         })
         .detach_and_log_err(cx);
     }
@@ -1035,7 +1034,7 @@ pub fn hide_overlays(cx: &mut App) {
 
 pub struct Overlay {
     display_id: u32,
-    origin: Point<Pixels>,
+    space: Space,
     hover: Option<WindowInfo>,
     drag_start: Option<Point<Pixels>>,
     drag_now: Option<Point<Pixels>>,
@@ -1043,17 +1042,9 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    fn new(display_id: u32, origin: Point<Pixels>, cx: &mut Context<Self>) -> Self {
+    fn new(display_id: u32, space: Space, cx: &mut Context<Self>) -> Self {
         cx.observe_global::<AppState>(|_, cx| cx.notify()).detach();
-        Self { display_id, origin, hover: None, drag_start: None, drag_now: None, styled: false }
-    }
-
-    fn to_global(&self, p: Point<Pixels>) -> (f64, f64) {
-        (f32::from(p.x + self.origin.x) as f64, f32::from(p.y + self.origin.y) as f64)
-    }
-
-    fn to_local(&self, x: f64, y: f64) -> Point<Pixels> {
-        point(px(x as f32) - self.origin.x, px(y as f32) - self.origin.y)
+        Self { display_id, space, hover: None, drag_start: None, drag_now: None, styled: false }
     }
 }
 
@@ -1107,8 +1098,8 @@ fn start_card(title: String, subtitle: String, i: Icon) -> gpui::Div {
 }
 
 /// The same for a window, with the icon of its app. The window behind is tinted, so the text needs no box.
-fn window_card(w: &WindowInfo, scale: f32) -> gpui::Div {
-    let size = format!("{} × {}", (w.frame.2 as f32 * scale) as u32, (w.frame.3 as f32 * scale) as u32);
+fn window_card(w: &WindowInfo, space: Space, factor: f32) -> gpui::Div {
+    let size = format!("{} × {}", space.pixels(w.frame.2, factor), space.pixels(w.frame.3, factor));
     let picture = match platform::app_icon(w.pid) {
         Some(i) => gpui::img(i).size(px(96.)).into_any_element(),
         None => icon(Icon::Window).size(px(64.)).text_color(white(0.95)).into_any_element(),
@@ -1203,8 +1194,8 @@ impl Render for Overlay {
                 };
                 let target = sel.clone().or_else(|| self.hover.clone());
                 let hole = target.as_ref().map(|w| Bounds {
-                    origin: self.to_local(w.frame.0, w.frame.1),
-                    size: size(px(w.frame.2 as f32), px(w.frame.3 as f32)),
+                    origin: self.space.to_local(w.frame.0, w.frame.1),
+                    size: self.space.local_size(w.frame.2, w.frame.3),
                 });
                 root = root.children(dim_around(None, full, 0.4));
                 if let (Some(w), Some(h)) = (&target, hole) {
@@ -1222,7 +1213,7 @@ impl Render for Overlay {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(window_card(w, window.scale_factor())),
+                            .child(window_card(w, self.space, window.scale_factor())),
                     );
                 } else {
                     root = root.child(
@@ -1237,7 +1228,7 @@ impl Render for Overlay {
                 }
                 root = root
                     .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                        let (gx, gy) = this.to_global(ev.position);
+                        let (gx, gy) = this.space.to_global(ev.position);
                         let s = cx.global::<AppState>();
                         let hit = s
                             .content
@@ -1265,7 +1256,7 @@ impl Render for Overlay {
                     )),
                     _ => match &s.selection {
                         Selection::Area { display_id, x, y, w, h } if *display_id == self.display_id => {
-                            Some(Bounds { origin: self.to_local(*x, *y), size: size(px(*w as f32), px(*h as f32)) })
+                            Some(Bounds { origin: self.space.to_local(*x, *y), size: self.space.local_size(*w, *h) })
                         }
                         _ => None,
                     },
@@ -1334,9 +1325,9 @@ impl Render for Overlay {
                             if let Some(a) = this.drag_start.take() {
                                 let b = ev.position;
                                 this.drag_now = None;
-                                let (x0, y0) = this.to_global(point(a.x.min(b.x), a.y.min(b.y)));
-                                let w = f32::from((a.x - b.x).abs()) as f64;
-                                let h = f32::from((a.y - b.y).abs()) as f64;
+                                let (x0, y0) = this.space.to_global(point(a.x.min(b.x), a.y.min(b.y)));
+                                let (x1, y1) = this.space.to_global(point(a.x.max(b.x), a.y.max(b.y)));
+                                let (w, h) = (x1 - x0, y1 - y0);
                                 if w > 40.0 && h > 40.0 {
                                     let did = this.display_id;
                                     cx.update_global::<AppState, _>(|s, _| {
@@ -1401,12 +1392,12 @@ fn begin(target: easydemo_engine::capture::CaptureTarget, cx: &mut App) {
         project_dir: s.new_project_dir(&label),
     };
     // macOS draws inactive windows gray, so give the focus back to the app being recorded.
-    let pid = match &s.selection {
-        Selection::Window(w) => Some(w.pid),
-        _ => s.frontmost_in(&target).map(|w| w.pid),
+    let front = match &s.selection {
+        Selection::Window(w) => Some(w),
+        _ => s.frontmost_in(&target),
     };
-    if let Some(pid) = pid {
-        platform::activate_app(pid);
+    if let Some(w) = front {
+        platform::activate_app_of(w);
     }
     let hide_dock = s.settings.hide_dock_icon;
     let highlight = s.settings.highlight_area;
@@ -1479,7 +1470,7 @@ pub fn stop_recording(cx: &mut App) {
                     if open_editor {
                         crate::editor::open_editor(dir.clone(), cx);
                     } else {
-                        platform::reveal_in_finder(&dir);
+                        platform::reveal(&dir);
                         open_bar(cx);
                     }
                 }
@@ -1710,11 +1701,8 @@ fn show_highlight(target: &easydemo_engine::capture::CaptureTarget, cx: &mut App
     };
     let Some((x, y, w, h)) = rect else { return };
     let pad = 4.0;
-    let bounds = Bounds {
-        origin: point(px((x - pad) as f32), px((y - pad) as f32)),
-        size: size(px((w + 2.0 * pad) as f32), px((h + 2.0 * pad) as f32)),
-    };
-    let opts = panel_options(bounds, None, WindowBackgroundAppearance::Transparent, false);
+    let (bounds, display) = platform::place((x - pad, y - pad, w + 2.0 * pad, h + 2.0 * pad), cx);
+    let opts = panel_options(bounds, display, WindowBackgroundAppearance::Transparent, false);
     cx.open_window(opts, |window, cx| {
         let handle = window.window_handle();
         cx.update_global::<AppState, _>(|s, _| s.windows.highlight = Some(handle));
@@ -1847,7 +1835,7 @@ impl Render for Notice {
                             .bg(c(ACCENT))
                             .cursor_pointer()
                             .text_size(px(13.))
-                            .child("Open System Settings")
+                            .child(words::OPEN_SETTINGS)
                             .on_click(move |_, _, _| match a {
                                 NoticeAction::ScreenSettings => platform::open_screen_recording_settings(),
                                 NoticeAction::CameraSettings => platform::open_camera_settings(),

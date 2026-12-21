@@ -71,7 +71,7 @@ impl Editor {
         }
         let me = cx.entity().downgrade();
         let app = cx.to_async();
-        crate::platform::ask_where_to_save(&name, move |path| {
+        crate::platform::ask_where_to_save(&name, cx, move |path| {
             let (Some(path), me) = (path, me.clone()) else { return };
             // The panel may answer while the editor is being updated.
             app.spawn(async move |cx| {
@@ -225,7 +225,7 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> Option<AnyElement> {
                             .child(button("export-open-file", "Open", false).on_click(move |_, _, cx| {
                                 cx.open_with_system(&p2);
                             }))
-                            .child(button("export-reveal", "Show in Finder", true).on_click(move |_, _, cx| {
+                            .child(button("export-reveal", crate::platform::words::REVEAL, true).on_click(move |_, _, cx| {
                                 cx.reveal_path(&p);
                             })),
                     )

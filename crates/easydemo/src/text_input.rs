@@ -95,35 +95,39 @@ impl TextInput {
             return; // the input method decides
         }
         let m = ev.keystroke.modifiers;
+        let cmd = m.secondary(cx);
+        // Windows moves by words with Ctrl, macOS with ⌥. Only macOS has a key for the whole line.
+        let mac = cfg!(target_os = "macos");
+        let (line, word) = (mac && cmd, if mac { m.alt } else { cmd });
         let empty = self.selection.is_empty();
         match ev.keystroke.key.as_str() {
             "enter" => cx.emit(InputEvent::Submit),
             "escape" => cx.emit(InputEvent::Cancel),
-            "left" if m.platform => self.go(0, m.shift, cx),
-            "right" if m.platform => self.go(self.text.len(), m.shift, cx),
+            "left" if line => self.go(0, m.shift, cx),
+            "right" if line => self.go(self.text.len(), m.shift, cx),
             "home" | "up" => self.go(0, m.shift, cx),
             "end" | "down" => self.go(self.text.len(), m.shift, cx),
             "left" if !empty && !m.shift => self.go(self.selection.start, false, cx),
             "right" if !empty && !m.shift => self.go(self.selection.end, false, cx),
-            "left" => self.go(self.before(self.caret(), m.alt), m.shift, cx),
-            "right" => self.go(self.after(self.caret(), m.alt), m.shift, cx),
+            "left" => self.go(self.before(self.caret(), word), m.shift, cx),
+            "right" => self.go(self.after(self.caret(), word), m.shift, cx),
             "backspace" | "delete" => {
                 if empty {
                     let to = match ev.keystroke.key.as_str() {
-                        "backspace" if m.platform => 0,
-                        "backspace" => self.before(self.caret(), m.alt),
-                        _ => self.after(self.caret(), m.alt),
+                        "backspace" if line => 0,
+                        "backspace" => self.before(self.caret(), word),
+                        _ => self.after(self.caret(), word),
                     };
                     self.go(to, true, cx);
                 }
                 self.replace_text_in_range(None, "", window, cx);
             }
-            "a" if m.platform => {
+            "a" if cmd => {
                 self.selection = 0..self.text.len();
                 self.reversed = false;
                 cx.notify();
             }
-            k @ ("c" | "x") if m.platform => {
+            k @ ("c" | "x") if cmd => {
                 if !empty {
                     cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.selection.clone()].to_string()));
                     if k == "x" {
@@ -131,7 +135,7 @@ impl TextInput {
                     }
                 }
             }
-            "v" if m.platform => {
+            "v" if cmd => {
                 if let Some(t) = cx.read_from_clipboard().and_then(|i| i.text()) {
                     self.replace_text_in_range(None, &t.replace(['\n', '\r'], " "), window, cx);
                 }

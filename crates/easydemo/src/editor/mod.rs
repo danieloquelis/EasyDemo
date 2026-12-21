@@ -4,6 +4,7 @@ mod camera_ui;
 mod captions_ui;
 mod export_sheet;
 mod inspector;
+mod preview;
 mod timeline_view;
 
 use std::cell::Cell;
@@ -17,14 +18,11 @@ use easydemo_core::project::Project;
 use easydemo_core::style::{AspectRatio, EditStyle, SceneKind};
 use easydemo_core::timeline::{SCENE_SECONDS, Timeline, Track};
 use easydemo_engine::composer::Composer;
-use easydemo_engine::render::create_yuv_pixel_buffer;
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Render, StatefulInteractiveElement, Styled,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, point, prelude::*, px, size, surface,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, StatefulInteractiveElement, Styled,
+    TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions, canvas, div, point, prelude::*, px, size,
 };
-use objc2_core_foundation::CFRetained;
-use objc2_core_video::CVPixelBuffer;
 
 use crate::icons::{Icon, icon};
 use crate::text_input::{InputEvent, TextInput};
@@ -179,9 +177,7 @@ pub struct Editor {
     frame_dirty: bool,
     /// Preview pictures drawn since playback started.
     played_frames: u32,
-    buffers: Vec<CFRetained<CVPixelBuffer>>,
-    buffer_size: (u32, u32),
-    current: usize,
+    preview: preview::Preview,
     pub tab: Tab,
     pub selected_zoom: Option<u64>,
     pub selected_clip: Option<u64>,
@@ -229,7 +225,7 @@ pub fn open_editor(dir: PathBuf, cx: &mut App) {
         Ok(p) => p,
         Err(e) => {
             log::error!("can't open project {}: {e:#}", dir.display());
-            crate::platform::reveal_in_finder(&dir);
+            crate::platform::reveal(&dir);
             return;
         }
     };
@@ -303,9 +299,7 @@ impl Editor {
             playing: None,
             frame_dirty: true,
             played_frames: 0,
-            buffers: Vec::new(),
-            buffer_size: (0, 0),
-            current: 0,
+            preview: Default::default(),
             tab: Tab::Background,
             selected_zoom: None,
             selected_clip: None,
@@ -598,26 +592,10 @@ impl Editor {
         }
         let Some(comp) = self.composer.as_mut() else { return };
         let layout = comp.layout(self.quality.height());
-        let want = (layout.width, layout.height);
-        if self.buffer_size != want || self.buffers.is_empty() {
-            self.buffers.clear();
-            for _ in 0..2 {
-                match create_yuv_pixel_buffer(want.0, want.1) {
-                    Ok(b) => self.buffers.push(b),
-                    Err(e) => {
-                        self.error = Some(format!("{e}"));
-                        return;
-                    }
-                }
-            }
-            self.buffer_size = want;
-        }
         let s = self.project.timeline.to_source(self.playhead).map(|(_, s)| s).unwrap_or(0.0);
-        let next = (self.current + 1) % self.buffers.len();
         comp.live = self.playing.is_some();
-        match comp.render_source_yuv(s, layout, &self.buffers[next]) {
+        match self.preview.draw(comp, s, layout) {
             Ok(()) => {
-                self.current = next;
                 self.played_frames += 1;
                 self.frame_dirty = false;
             }
@@ -713,7 +691,7 @@ impl Editor {
             return; // the letters belong to the text field
         }
         let k = &ev.keystroke;
-        let cmd = k.modifiers.platform;
+        let cmd = k.modifiers.secondary(cx);
         match k.key.as_str() {
             "space" => self.toggle_play(cx),
             "z" if cmd && k.modifiers.shift => self.redo(cx),
@@ -864,7 +842,7 @@ impl Editor {
         cx.notify();
     }
 
-    fn render_topbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_topbar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let can_undo = !self.undo.is_empty();
         let can_redo = !self.redo.is_empty();
         div()
@@ -872,8 +850,8 @@ impl Editor {
             .flex_none()
             .flex()
             .items_center()
-            .pl(px(92.))
-            .pr(px(14.))
+            .pl(px(if NATIVE_BUTTONS { 92. } else { 16. }))
+            .pr(px(if NATIVE_BUTTONS { 14. } else { 0. }))
             .gap(px(8.))
             .border_b_1()
             .border_color(c(PANEL_BORDER))
@@ -891,6 +869,7 @@ impl Editor {
                     .id("title-space")
                     .flex_1()
                     .h_full()
+                    .when(!NATIVE_BUTTONS, |d| d.window_control_area(WindowControlArea::Drag))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.moving = true))
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.moving = false))
                     .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, _| {
@@ -912,9 +891,9 @@ impl Editor {
             )
             .child(self.render_presets(cx))
             .child(
-                top_icon("folder", Icon::Folder, true).tooltip(tip("Show in Finder")).on_click(cx.listener(|this, _, _, cx| {
+                top_icon("folder", Icon::Folder, true).tooltip(tip(crate::platform::words::REVEAL)).on_click(cx.listener(|this, _, _, cx| {
                     this.save_now();
-                    crate::platform::reveal_in_finder(&this.dir);
+                    crate::platform::reveal(&this.dir);
                     cx.notify();
                 })),
             )
@@ -958,6 +937,7 @@ impl Editor {
                         cx.notify();
                     })),
             )
+            .children((!NATIVE_BUTTONS).then(|| window_buttons(window)))
     }
 
     fn render_presets(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1062,8 +1042,7 @@ impl Editor {
             AspectRatio::Square,
             AspectRatio::Classic4x3,
         ];
-        let frame = self.buffers.get(self.current).cloned();
-        let content = match (&self.error, frame) {
+        let content = match (&self.error, self.preview.element()) {
             (Some(err), _) => div()
                 .size_full()
                 .flex()
@@ -1072,7 +1051,7 @@ impl Editor {
                 .text_color(c(TEXT_DIM))
                 .child(err.clone())
                 .into_any_element(),
-            (None, Some(buf)) => surface(buf).object_fit(ObjectFit::Contain).size_full().into_any_element(),
+            (None, Some(picture)) => picture,
             (None, None) => div().into_any_element(),
         };
         let content = self.camera_overlay(content, cx);
@@ -1225,6 +1204,36 @@ fn top_icon(id: &'static str, i: Icon, enabled: bool) -> gpui::Stateful<gpui::Di
         .child(icon(i).size(px(17.)).text_color(if enabled { c(TEXT) } else { c(TEXT_FAINT) }))
 }
 
+/// macOS draws the buttons to close and resize the window itself.
+const NATIVE_BUTTONS: bool = cfg!(target_os = "macos");
+
+/// Minimize, maximize and close, as at the top right of every Windows window.
+fn window_buttons(window: &Window) -> impl IntoElement + use<> {
+    let button = |id: &'static str, glyph: &'static str, area: WindowControlArea| {
+        let close = area == WindowControlArea::Close;
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(46.))
+            .h_full()
+            .text_size(px(10.))
+            .font_family("Segoe MDL2 Assets")
+            .hover(move |s| s.bg(if close { c(0xc42b1c) } else { white(0.08) }))
+            .window_control_area(area)
+            .child(glyph)
+    };
+    let max = if window.is_maximized() { "\u{e923}" } else { "\u{e922}" };
+    div()
+        .flex()
+        .h_full()
+        .ml(px(6.))
+        .child(button("window-min", "\u{e921}", WindowControlArea::Min))
+        .child(button("window-max", max, WindowControlArea::Max))
+        .child(button("window-close", "\u{e8bb}", WindowControlArea::Close))
+}
+
 pub fn fmt_time(t: f64) -> String {
     let t = t.max(0.0);
     let m = (t / 60.0).floor() as u32;
@@ -1240,9 +1249,9 @@ impl Render for Editor {
             crate::platform::use_srgb(window);
         }
         let tl_bounds = self.timeline_bounds.clone();
-        let topbar = self.render_topbar(cx);
+        let topbar = self.render_topbar(window, cx);
         let preview = self.render_preview(cx);
-        for old in self.camera_ui.stale.drain(..) {
+        for old in self.camera_ui.stale.drain(..).chain(self.preview.stale.drain(..)) {
             let _ = window.drop_image(old);
         }
         let rail = inspector::rail(self, cx);

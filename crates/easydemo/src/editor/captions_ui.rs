@@ -262,7 +262,7 @@ fn maker(ed: &mut Editor, again: bool, cx: &mut Context<Editor>) -> gpui::Div {
     if ui.denied {
         return col
             .child(hint("EasyDemo isn't allowed to recognize speech. Turn it on in System Settings, then try again."))
-            .child(button("captions-settings", "Open System Settings", true).on_click(|_, _, _| crate::platform::open_speech_settings()))
+            .child(button("captions-settings", crate::platform::words::OPEN_SETTINGS, true).on_click(|_, _, _| crate::platform::open_speech_settings()))
             .child(button("captions-retry", "Try again", false).on_click(cx.listener(|this, _, _, cx| this.make_captions(cx))));
     }
     let Some(all) = &ui.languages else { return col.child(hint("Looking for languages…")) };

@@ -15,6 +15,8 @@ use easydemo_core::timeline::SceneMix;
 pub use crate::sys::renderer::{Mask, Picture, Renderer, create_pixel_buffer, paint, picture_size, pixel_buffer_to_rgba};
 #[cfg(target_os = "macos")]
 pub use crate::sys::renderer::create_yuv_pixel_buffer;
+#[cfg(target_os = "windows")]
+pub use crate::sys::renderer::picture_to_bgra;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug)]

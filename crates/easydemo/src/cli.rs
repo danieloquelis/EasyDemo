@@ -108,7 +108,7 @@ fn record(args: &[String]) -> anyhow::Result<()> {
     let seconds: f64 = flag(args, "--seconds").map(str::parse).transpose()?.unwrap_or(3.0);
     let fps: u32 = flag(args, "--fps").map(str::parse).transpose()?.unwrap_or(60);
     let out = flag(args, "--out").map(PathBuf::from).unwrap_or_else(|| {
-        easydemo_core::project::default_library_dir().join(format!("CLI Recording {}.easydemo", timestamp()))
+        crate::platform::default_library_dir().join(format!("CLI Recording {}.easydemo", timestamp()))
     });
     let system_audio = if has(args, "--system-audio") { SystemAudio::All } else { SystemAudio::Off };
     let opts = RecordOptions {

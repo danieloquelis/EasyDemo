@@ -226,7 +226,9 @@ fn short_name(s: &str) -> String {
 }
 
 fn sanitize(s: &str) -> String {
-    s.chars().map(|c| if c == '/' || c == ':' { '-' } else { c }).collect()
+    // Windows allows fewer characters than macOS. Keep projects usable on both.
+    let s: String = s.chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '-' } else { c }).collect();
+    s.trim_end_matches(['.', ' ']).to_string()
 }
 
 /// Start a recording on a dedicated thread that owns the [`Recorder`].
@@ -264,4 +266,14 @@ pub fn spawn_recording(opts: RecordOptions) -> anyhow::Result<(RecordingHandle, 
         }
     })?;
     Ok((RecordingHandle { tx, started: None, paused_total: 0.0, project_dir, target }, ready_rx))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn names_work_on_both_systems() {
+        assert_eq!(super::sanitize("Demo: what's new?"), "Demo- what's new-");
+        assert_eq!(super::sanitize("a/b\\c*d\"e<f>g|h. "), "a-b-c-d-e-f-g-h");
+        assert_eq!(super::sanitize("Résumé 2026"), "Résumé 2026");
+    }
 }

@@ -10,6 +10,11 @@ impl CameraPreview {
     }
 
     pub fn start(&self) {}
+
+    /// The newest picture as BGRA, if there is one since the last call.
+    pub fn take_picture(&self) -> Option<image::RgbaImage> {
+        None
+    }
 }
 
 pub struct MicMeter {}

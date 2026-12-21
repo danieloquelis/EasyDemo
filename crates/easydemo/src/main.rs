@@ -1,3 +1,6 @@
+// No black console window next to the app. The commands still print, see `platform::attach_console`.
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+
 mod cli;
 mod cli_export;
 mod editor;
@@ -26,6 +29,28 @@ actions!(easydemo, [Quit, NewRecording, About, Acknowledgements, Hide, HideOther
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "windows")]
+    {
+        // Explorer opens a project by starting the app with its folder.
+        let project = match args.as_slice() {
+            [one] if std::path::Path::new(one).is_dir() => Some(one.clone()),
+            [] => None,
+            _ => {
+                platform::attach_console();
+                Some(String::new())
+            }
+        };
+        let testing = std::env::var_os("EASYDEMO_SCENE").is_some() || platform::is_self_test();
+        if let Some(p) = project.filter(|p| !p.is_empty()) {
+            if !testing && platform::send_to_running_app(Some(&p)) {
+                return;
+            }
+            menubar::open_urls(vec![p]);
+            return run_app();
+        } else if args.is_empty() && !testing && platform::send_to_running_app(None) {
+            return;
+        }
+    }
     if !args.is_empty() && !args[0].starts_with("-psn") {
         if let Err(e) = cli::run(args) {
             eprintln!("error: {e:#}");
@@ -37,13 +62,9 @@ fn main() {
 }
 
 fn run_app() {
-    let app = gpui_platform::application().with_assets(icons::Assets);
-    // Clicking the Dock icon brings the record bar back.
-    app.on_reopen(|cx| {
-        if cx.global::<AppState>().recording.is_none() {
-            recorder_ui::open_bar(cx);
-        }
-    });
+    let app = gpui_platform::application().with_assets(icons::Assets).with_quit_mode(gpui::QuitMode::Explicit);
+    // Starting the app again, for example with the Dock icon, brings the record bar back.
+    app.on_reopen(menubar::reopen);
     app.on_open_urls(menubar::open_urls);
     app.run(|cx: &mut App| {
         cx.set_global(AppState::new());
@@ -60,14 +81,18 @@ fn run_app() {
         cx.on_action(|_: &About, _| platform::show_about());
         cx.on_action(|_: &Acknowledgements, _| platform::show_acknowledgements());
         cx.on_action(|_: &Hide, cx| cx.hide());
+        #[cfg(target_os = "macos")]
         cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
         cx.bind_keys([
-            KeyBinding::new("cmd-q", Quit, None),
-            KeyBinding::new("cmd-n", NewRecording, None),
-            KeyBinding::new("cmd-,", ShowSettings, None),
+            KeyBinding::new(shortcut("secondary-q"), Quit, None),
+            KeyBinding::new(shortcut("secondary-n"), NewRecording, None),
+            KeyBinding::new(shortcut("secondary-,"), ShowSettings, None),
+            KeyBinding::new(shortcut("secondary-o"), OpenProject, None),
+            KeyBinding::new(shortcut("alt-secondary-z"), OpenLast, None),
+        ]);
+        #[cfg(target_os = "macos")]
+        cx.bind_keys([
             KeyBinding::new("cmd-d", ShowInDock, None),
-            KeyBinding::new("cmd-o", OpenProject, None),
-            KeyBinding::new("alt-cmd-z", OpenLast, None),
             KeyBinding::new("cmd-h", Hide, None),
             KeyBinding::new("alt-cmd-h", HideOthers, None),
         ]);
@@ -92,6 +117,8 @@ fn run_app() {
         }]);
         cx.on_app_quit(|cx| {
             recorder_ui::finish_recording_on_quit(cx);
+            #[cfg(target_os = "windows")]
+            menubar::remove_icon();
             cx.global::<state::AppState>().settings.save();
             async {}
         })
@@ -109,7 +136,7 @@ fn run_app() {
                 let first = s.split(';').next().unwrap_or(s);
                 editor::open_editor(first.trim_start_matches("editor:").into(), cx)
             }
-            // Started by opening a project in Finder.
+            // Started by opening a project.
             None if menubar::open_waiting(cx) => {}
             _ => {
                 recorder_ui::open_bar(cx);
@@ -126,6 +153,13 @@ fn run_app() {
             schedule_snapshot(dir, cx);
         }
     });
+}
+
+/// A shortcut with ⌘ on macOS and Ctrl elsewhere, written as `secondary-`.
+fn shortcut(keys: &str) -> &'static str {
+    let key = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+    // A few short texts that last as long as the app.
+    Box::leak(keys.replace("secondary", key).into_boxed_str())
 }
 
 /// Debug scenes for automated screenshots (EASYDEMO_SCENE=...).
@@ -258,10 +292,11 @@ fn debug_keys(spec: &str, cx: &mut App) {
     let Some(h) = editor::debug_window() else { return };
     let spec = spec.to_string();
     let _ = h.update(cx, |_, window, cx| {
-        let key = |key: &str, char: Option<String>, platform| gpui::Keystroke {
+        let command = gpui::Modifiers::secondary_key(cx);
+        let key = |key: &str, char: Option<String>, cmd: bool| gpui::Keystroke {
             key: key.into(),
             key_char: char,
-            modifiers: gpui::Modifiers { platform, ..Default::default() },
+            modifiers: if cmd { command } else { Default::default() },
             ..Default::default()
         };
         let keys = match spec.strip_prefix("text=") {

@@ -222,8 +222,8 @@ impl Editor {
                 let Some(f) = self.floating(&cam, &l) else { return true };
                 let (px_, py_) = map.to_output(ev.position);
                 let (x, y) = (px_ - grab.0, py_ - grab.1);
-                // Hold ⌘ to place it without snapping.
-                let (sx, sy) = if ev.modifiers.platform { (x, y) } else { f.snap(x, y, SNAP / map.scale) };
+                // Hold ⌘ or Ctrl to place it without snapping.
+                let (sx, sy) = if ev.modifiers.secondary(cx) { (x, y) } else { f.snap(x, y, SNAP / map.scale) };
                 let line = |snapped: f32, raw: f32, len: f32, c: f32| {
                     if snapped == raw {
                         None
@@ -262,8 +262,8 @@ impl Editor {
                 let (px_, py_) = map.to_output(ev.position);
                 let (x, y) = (px_ - grab.0, py_ - grab.1);
                 let (mut cx_, cy) = caption_position(w, h, (r.2, r.3), x, y);
-                // Snap to the middle; hold ⌘ to place it freely.
-                let snap = !ev.modifiers.platform && (cx_ - 0.5).abs() * w * map.scale < SNAP;
+                // Snap to the middle; hold ⌘ or Ctrl to place it freely.
+                let snap = !ev.modifiers.secondary(cx) && (cx_ - 0.5).abs() * w * map.scale < SNAP;
                 if snap {
                     cx_ = 0.5;
                 }
@@ -744,7 +744,10 @@ pub fn layout_panel(ed: &mut Editor, cx: &mut Context<Editor>) -> AnyElement {
         CameraLayout::Overlay => {
             col = col
                 .child(section_label("Position"))
-                .child(hint("Drag the camera anywhere in the preview, or pull a corner to resize it. Hold ⌘ to turn off snapping."))
+                .child(hint(&format!(
+                    "Drag the camera anywhere in the preview, or pull a corner to resize it. Hold {} to turn off snapping.",
+                    crate::platform::words::COMMAND_KEY
+                )))
                 .child(section_label("Aspect ratio"))
                 .child(wrap_chips(
                     CameraAspect::ALL

@@ -11,7 +11,7 @@ use objc2::runtime::AnyObject;
 use objc2_av_foundation::{
     AVAssetWriter, AVAssetWriterInput, AVAssetWriterInputPixelBufferAdaptor, AVAssetWriterStatus, AVFileTypeMPEG4,
     AVFileTypeQuickTimeMovie, AVMediaTypeAudio, AVMediaTypeVideo, AVVideoAverageBitRateKey, AVVideoCodecKey,
-    AVVideoCodecTypeH264, AVVideoCodecTypeHEVC, AVVideoCompressionPropertiesKey, AVVideoExpectedSourceFrameRateKey,
+    AVVideoCodecTypeH264, AVVideoCodecTypeHEVC, AVVideoColorPropertiesKey, AVVideoCompressionPropertiesKey, AVVideoExpectedSourceFrameRateKey,
     AVVideoHeightKey, AVVideoMaxKeyFrameIntervalKey, AVVideoWidthKey,
 };
 use objc2_core_media::{CMSampleBuffer, CMTime};
@@ -38,6 +38,23 @@ pub struct VideoSettings {
     pub realtime: bool,
     /// Attach a BGRA pixel-buffer adaptor (export) instead of appending sample buffers (capture).
     pub adaptor: bool,
+    /// The frames hold sRGB values: tag the file so every player shows the same colors.
+    pub srgb: bool,
+}
+
+// kCVImageBuffer* values, which AVVideoColorPropertiesKey shares.
+const PRIMARIES_709: &str = "ITU_R_709_2";
+const TRANSFER_SRGB: &str = "IEC_sRGB";
+
+/// Mark a BGRA buffer as sRGB, so the encoder keeps its values instead of guessing.
+fn tag_srgb(pb: &CVPixelBuffer) {
+    use objc2_core_foundation::{CFString, CFType};
+    use objc2_core_video::{CVAttachmentMode, CVBufferSetAttachment};
+    for (key, value) in [("CVImageBufferColorPrimaries", PRIMARIES_709), ("CVImageBufferTransferFunction", TRANSFER_SRGB)] {
+        let (key, value) = (CFString::from_static_str(key), CFString::from_static_str(value));
+        let value: &CFType = &value;
+        unsafe { CVBufferSetAttachment(pb, &key, value, CVAttachmentMode::ShouldPropagate) };
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -66,7 +83,7 @@ pub struct AssetWriter {
 unsafe impl Send for AssetWriter {}
 
 pub fn bitrate_for(width: u32, height: u32, fps: u32, factor: f64) -> u64 {
-    ((width as f64 * height as f64 * fps as f64 * factor) as u64).clamp(2_000_000, 160_000_000)
+    ((width as f64 * height as f64 * fps as f64 * factor) as u64).clamp(12_000_000, 160_000_000)
 }
 
 impl AssetWriter {
@@ -101,12 +118,22 @@ impl AssetWriter {
                 ]);
                 let w = num_i(v.width as i64);
                 let h = num_i(v.height as i64);
-                let settings = dict(&[
+                let (primaries, transfer) = (ns(PRIMARIES_709), ns(TRANSFER_SRGB));
+                let color = dict(&[
+                    (&ns("ColorPrimaries"), &primaries),
+                    (&ns("TransferFunction"), &transfer),
+                    (&ns("YCbCrMatrix"), &primaries),
+                ]);
+                let mut entries: Vec<(&objc2_foundation::NSString, &AnyObject)> = vec![
                     (AVVideoCodecKey.unwrap(), codec as &AnyObject),
                     (AVVideoWidthKey.unwrap(), &w),
                     (AVVideoHeightKey.unwrap(), &h),
                     (AVVideoCompressionPropertiesKey.unwrap(), &compression),
-                ]);
+                ];
+                if v.srgb {
+                    entries.push((AVVideoColorPropertiesKey.unwrap(), &color));
+                }
+                let settings = dict(&entries);
                 let input = AVAssetWriterInput::assetWriterInputWithMediaType_outputSettings(
                     AVMediaTypeVideo.unwrap(),
                     Some(&settings),
@@ -231,6 +258,7 @@ impl AssetWriter {
                     bail!("timed out waiting for video encoder");
                 }
             }
+            tag_srgb(pb);
             if !adaptor.appendPixelBuffer_withPresentationTime(pb, pts) {
                 bail!("appendPixelBuffer failed: {}", self.error_string());
             }

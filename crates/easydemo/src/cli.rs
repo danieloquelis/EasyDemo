@@ -24,6 +24,13 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
         "export" => crate::cli_export::export(rest),
         "frame" => crate::cli_export::frame(rest),
         "synth" => crate::cli_export::synth(rest),
+        "permissions" => {
+            use easydemo_engine::camera::{camera_permission, microphone_permission};
+            println!("screen: {}", crate::platform::screen_access_granted());
+            println!("camera: {:?}", camera_permission());
+            println!("microphone: {:?}", microphone_permission());
+            Ok(())
+        }
         "testpattern" => {
             crate::testpattern::run(flag(rest, "--seconds").unwrap_or("30").parse().unwrap_or(30.0));
             Ok(())

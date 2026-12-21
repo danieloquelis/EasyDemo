@@ -64,11 +64,13 @@ pub struct CursorTrack {
 
 impl CursorTrack {
     /// Mouse-down transitions.
+    /// Clicks inside the recorded region.
     pub fn clicks(&self) -> Vec<Click> {
+        let inside = |v: f64| (0.0..=1.0).contains(&v);
         let mut out = Vec::new();
         let mut prev = false;
         for s in &self.samples {
-            if s.down && !prev {
+            if s.down && !prev && inside(s.x) && inside(s.y) {
                 out.push(Click { t: s.t, x: s.x, y: s.y });
             }
             prev = s.down;

@@ -19,6 +19,33 @@ fn ns_window(window: &gpui::Window) -> Option<*mut AnyObject> {
     (!win.is_null()).then_some(win)
 }
 
+/// Show this window's colors as sRGB, like the exported video, instead of the display's native range.
+pub fn use_srgb(window: &gpui::Window) {
+    let Some(win) = ns_window(window) else { return };
+    unsafe {
+        let space: *mut AnyObject = msg_send![objc2::class!(NSColorSpace), sRGBColorSpace];
+        let _: () = msg_send![win, setColorSpace: space];
+    }
+}
+
+/// Bring another app to the front. Inactive windows are drawn gray, so the recorded app needs focus.
+pub fn activate_app(pid: i32) {
+    unsafe {
+        let app: *mut AnyObject =
+            msg_send![objc2::class!(NSRunningApplication), runningApplicationWithProcessIdentifier: pid];
+        if app.is_null() {
+            return;
+        }
+        let ns_app: *mut AnyObject = msg_send![objc2::class!(NSApplication), sharedApplication];
+        let _: () = msg_send![ns_app, yieldActivationToApplication: app];
+        // NSApplicationActivateAllWindows would shuffle the user's windows; the default is enough.
+        let ok: Bool = msg_send![app, activateWithOptions: 0usize];
+        if !ok.as_bool() {
+            log::warn!("couldn't bring the recorded app to the front");
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct PanelStyle {
     /// Corner radius for the window content (and its blur), in points. 0 = square.
@@ -183,6 +210,13 @@ pub fn screen_access_granted() -> bool {
 /// Ask macOS for screen capture access (shows the system prompt the first time).
 pub fn request_screen_access() -> bool {
     unsafe { CGRequestScreenCaptureAccess() }
+}
+
+/// Open System Settings at the Microphone privacy pane.
+pub fn open_microphone_settings() {
+    let _ = std::process::Command::new("open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+        .spawn();
 }
 
 /// Open System Settings at the Camera privacy pane.

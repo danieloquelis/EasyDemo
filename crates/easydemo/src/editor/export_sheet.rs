@@ -42,6 +42,14 @@ struct Job {
 }
 
 impl ExportState {
+    /// Preselect the smallest size that keeps the recording's own resolution.
+    pub fn for_recording(width: u32, height: u32) -> Self {
+        // Padding takes part of the frame, so ask for a bit more than the recording.
+        let wanted = (width.min(height) as f64 * 1.12) as u32;
+        let height_idx = HEIGHTS.iter().position(|h| *h >= wanted).unwrap_or(HEIGHTS.len() - 1).max(1);
+        Self { height_idx, ..Self::default() }
+    }
+
     pub fn running(&self) -> bool {
         self.job.is_some()
     }
@@ -78,7 +86,7 @@ impl Editor {
             height: HEIGHTS[self.export.height_idx.min(3)],
             fps: FPS[self.export.fps_idx.min(1)],
             codec: if self.export.hevc { VideoCodec::Hevc } else { VideoCodec::H264 },
-            quality: 0.12,
+            quality: 0.2,
         };
         let progress = Arc::new(AtomicU32::new(0f32.to_bits()));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -296,6 +304,7 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> Option<AnyElement> {
     Some(
         div()
             .id("export-scrim")
+            .occlude()
             .absolute()
             .top_0()
             .left_0()

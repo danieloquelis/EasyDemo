@@ -1,6 +1,5 @@
 //! Global application state shared by the recorder windows.
 
-use gpui::BorrowAppContext;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
@@ -27,6 +26,7 @@ pub enum PopoverKind {
     Mic,
     Sound,
     Settings,
+    Library,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -45,7 +45,8 @@ pub enum RecCmd {
 
 pub struct RecordingHandle {
     pub tx: Sender<RecCmd>,
-    pub started: Instant,
+    /// None while the camera and microphone are still starting.
+    pub started: Option<Instant>,
     #[allow(dead_code)]
     pub paused_total: f64,
     pub project_dir: PathBuf,
@@ -94,8 +95,21 @@ impl AppState {
     }
 
     pub fn refresh(&mut self) {
-        match list_content() {
-            Ok(c) => {
+        // Asking for content without access makes macOS prompt, so check quietly first.
+        let content = if crate::platform::screen_access_granted() {
+            list_content()
+        } else {
+            Err(anyhow::anyhow!("screen recording permission not granted"))
+        };
+        match content {
+            Ok(mut c) => {
+                if crate::testpattern::only() {
+                    c.windows.retain(|w| w.title.contains(crate::testpattern::TITLE));
+                }
+                // Self-test guard: only windows of this app can be listed or recorded.
+                if let Ok(app) = std::env::var("EASYDEMO_ONLY_APP") {
+                    c.windows.retain(|w| w.app == app);
+                }
                 self.content = c;
                 self.permission_error = None;
             }
@@ -207,7 +221,8 @@ pub fn chrono_like_now() -> String {
 }
 
 /// Start a recording on a dedicated thread that owns the [`Recorder`].
-pub fn spawn_recording(opts: RecordOptions) -> anyhow::Result<RecordingHandle> {
+/// Start recording on its own thread. The receiver reports when it is running or failed.
+pub fn spawn_recording(opts: RecordOptions) -> anyhow::Result<(RecordingHandle, Receiver<anyhow::Result<()>>)> {
     let (ready_tx, ready_rx) = channel::<anyhow::Result<()>>();
     let (tx, rx): (Sender<RecCmd>, Receiver<RecCmd>) = channel();
     let project_dir = opts.project_dir.clone();
@@ -222,7 +237,8 @@ pub fn spawn_recording(opts: RecordOptions) -> anyhow::Result<RecordingHandle> {
                 let _ = reply.send(easydemo_engine::synth::make_synthetic_project(&dir, secs, true));
             }
         })?;
-        return Ok(RecordingHandle { tx, started, paused_total: 0.0, project_dir, target });
+        let _ = ready_tx.send(Ok(()));
+        return Ok((RecordingHandle { tx, started: None, paused_total: 0.0, project_dir, target }, ready_rx));
     }
     std::thread::Builder::new().name("recorder".into()).spawn(move || match Recorder::start(opts) {
         Ok(rec) => {
@@ -238,6 +254,5 @@ pub fn spawn_recording(opts: RecordOptions) -> anyhow::Result<RecordingHandle> {
             let _ = ready_tx.send(Err(e));
         }
     })?;
-    ready_rx.recv()??;
-    Ok(RecordingHandle { tx, started: Instant::now(), paused_total: 0.0, project_dir, target })
+    Ok((RecordingHandle { tx, started: None, paused_total: 0.0, project_dir, target }, ready_rx))
 }

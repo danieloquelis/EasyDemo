@@ -133,11 +133,19 @@ pub fn apps_with_windows(content: &Content) -> Vec<AppInfo> {
     out
 }
 
+/// Microphones with the system default first and phones last, so a nearby iPhone is never
+/// the obvious pick by accident.
 pub fn list_microphones() -> Vec<MicInfo> {
-    AudioInputDevice::list()
+    let mut mics: Vec<MicInfo> = AudioInputDevice::list()
         .into_iter()
         .map(|d| MicInfo { id: d.id, name: d.name, is_default: d.is_default })
-        .collect()
+        .collect();
+    mics.sort_by_key(|m| (!m.is_default, is_phone(&m.name)));
+    mics
+}
+
+pub(crate) fn is_phone(name: &str) -> bool {
+    name.contains("iPhone") || name.contains("iPad")
 }
 
 /// Whether we can currently capture the screen.

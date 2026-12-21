@@ -63,10 +63,12 @@ impl CameraTrack {
                         }
                         ZoomTarget::Auto => {
                             let (mx, my) = cursor.position(t).unwrap_or((0.5, 0.5));
-                            let mx = mx.clamp(0.0, 1.0);
-                            let my = my.clamp(0.0, 1.0);
+                            // A pointer outside the recorded window isn't worth following.
+                            let inside = (0.0..=1.0).contains(&mx) && (0.0..=1.0).contains(&my);
                             let half = 0.5 / level;
-                            let f = if active_id != Some(z.id) || follow.is_none() {
+                            let f = if !inside {
+                                follow.unwrap_or((0.5, 0.5))
+                            } else if active_id != Some(z.id) || follow.is_none() {
                                 (mx, my)
                             } else {
                                 let (mut fx, mut fy) = follow.unwrap();
@@ -164,6 +166,20 @@ mod tests {
         // clamped to stay inside the recording: half = 0.25 → max center 0.75
         assert!((mid.cx - 0.75).abs() < 0.02);
         assert!((cam.at(9.9).zoom - 1.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn ignores_cursor_outside_recording() {
+        let mut tl = Timeline::new(10.0);
+        tl.add_zoom(0.0, 10.0, 2.0, ZoomTarget::Auto);
+        let sample = |t, x, y| CursorSample { t, x, y, down: false, shape: CursorShape::Arrow };
+        let cam = |samples| CameraTrack::compute(&tl, &SmoothedCursor::new(&CursorTrack { samples }, 0.0, 10.0));
+        // Never inside: stay centered.
+        let f = cam(vec![sample(0.0, 1.6, 1.4)]).at(8.0);
+        assert!((f.cx - 0.5).abs() < 0.01 && (f.cy - 0.5).abs() < 0.01, "{f:?}");
+        // Leaves the window: hold the last view instead of running to the corner.
+        let f = cam(vec![sample(0.0, 0.3, 0.3), sample(4.0, 0.3, 0.3), sample(4.01, 3.0, 3.0)]).at(9.0);
+        assert!(f.cx < 0.5 && f.cy < 0.5, "{f:?}");
     }
 
     #[test]

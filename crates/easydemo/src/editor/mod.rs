@@ -32,6 +32,14 @@ thread_local! {
     static CURRENT: std::cell::RefCell<Option<gpui::WeakEntity<Editor>>> = const { std::cell::RefCell::new(None) };
 }
 
+thread_local! {
+    static WINDOW: std::cell::Cell<Option<gpui::AnyWindowHandle>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn debug_window() -> Option<gpui::AnyWindowHandle> {
+    WINDOW.with(|w| w.get())
+}
+
 /// Drive the most recently opened editor from debug scenes (EASYDEMO_SCENE).
 pub fn debug_action(cmd: &str, cx: &mut App) {
     let Some(e) = CURRENT.with(|c| c.borrow().clone()) else { return };
@@ -106,9 +114,9 @@ pub enum Quality {
 impl Quality {
     fn height(self) -> u32 {
         match self {
-            Quality::Low => 540,
-            Quality::Standard => 720,
-            Quality::High => 1080,
+            Quality::Low => 720,
+            Quality::Standard => 1080,
+            Quality::High => 1440,
         }
     }
 }
@@ -146,6 +154,8 @@ pub struct Editor {
     pub quality: Quality,
     pub export: ExportState,
     pub drag: Option<TimelineDrag>,
+    /// Timeline length frozen while trimming, so the scale doesn't shift under the pointer.
+    trim_scale: Option<f64>,
     pub timeline_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub manual_dot_bounds: Rc<Cell<Bounds<Pixels>>>,
     focus: FocusHandle,
@@ -187,6 +197,7 @@ pub fn open_editor(dir: PathBuf, cx: &mut App) {
         window.set_window_title("EasyDemo");
         let ed = cx.new(|cx| Editor::new(dir, project, cx));
         CURRENT.with(|c| *c.borrow_mut() = Some(ed.downgrade()));
+        WINDOW.with(|w| w.set(Some(window.window_handle())));
         ed
     })
     .detach_and_log_err(cx);
@@ -204,6 +215,18 @@ impl Editor {
             }
         };
         let audio_dir = dir.clone();
+        let export = ExportState::for_recording(project.recording.width, project.recording.height);
+        // Never lose the last edit, and never leave the user without a window.
+        cx.on_release(|this, cx| {
+            this.save_now();
+            crate::recorder_ui::open_bar(cx);
+        })
+        .detach();
+        cx.on_app_quit(|this, _| {
+            this.save_now();
+            async {}
+        })
+        .detach();
         Self {
             dir,
             project,
@@ -222,9 +245,10 @@ impl Editor {
             tab: Tab::Background,
             selected_zoom: None,
             selected_clip: None,
-            quality: Quality::Standard,
-            export: ExportState::default(),
+            quality: Quality::High,
+            export,
             drag: None,
+            trim_scale: None,
             timeline_bounds: Rc::new(Cell::new(Bounds::default())),
             manual_dot_bounds: Rc::new(Cell::new(Bounds::default())),
             focus: cx.focus_handle(),
@@ -235,6 +259,17 @@ impl Editor {
 
     pub fn duration(&self) -> f64 {
         self.project.timeline.output_duration()
+    }
+
+    /// Seconds spanned by the timeline's full width.
+    pub fn view_duration(&self) -> f64 {
+        self.trim_scale.unwrap_or_else(|| self.duration())
+    }
+
+    pub fn begin_trim(&mut self, drag: TimelineDrag) {
+        self.pause();
+        self.trim_scale = Some(self.duration());
+        self.drag = Some(drag);
     }
 
     /// Build a widget callback that runs `f` on this editor.
@@ -312,14 +347,18 @@ impl Editor {
         self.save_scheduled = true;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(500)).await;
-            let _ = this.update(cx, |this, _| {
-                this.save_scheduled = false;
-                if let Err(e) = this.project.save(&this.dir) {
-                    log::error!("saving project: {e:#}");
-                }
-            });
+            let _ = this.update(cx, |this, _| this.save_now());
         })
         .detach();
+    }
+
+    /// Write pending edits to disk, if any.
+    fn save_now(&mut self) {
+        if std::mem::take(&mut self.save_scheduled) {
+            if let Err(e) = self.project.save(&self.dir) {
+                log::error!("saving project: {e:#}");
+            }
+        }
     }
 
     pub fn seek(&mut self, t: f64, cx: &mut Context<Self>) {
@@ -497,6 +536,8 @@ impl Editor {
         let Some(drag) = self.drag else { return };
         if !ev.dragging() {
             self.drag = None;
+            self.trim_scale = None;
+            cx.notify();
             return;
         }
         let b = self.timeline_bounds.get();
@@ -504,7 +545,7 @@ impl Editor {
             return;
         }
         let frac = f64::from((ev.position.x - b.origin.x) / b.size.width).clamp(0.0, 1.0);
-        let t = frac * self.duration();
+        let t = frac * self.view_duration();
         let tl = &self.project.timeline;
         let s = tl.to_source(t).map(|(_, s)| s).unwrap_or(t);
         match drag {
@@ -583,6 +624,25 @@ impl Editor {
                 top_icon("redo", Icon::Redo, can_redo).on_click(cx.listener(|this, _, _, cx| this.redo(cx))),
             )
             .child(div().w(px(10.)))
+            .child(
+                div()
+                    .id("new-recording")
+                    .flex()
+                    .items_center()
+                    .h(px(34.))
+                    .px(px(14.))
+                    .rounded(px(9.))
+                    .bg(c(CONTROL_BG))
+                    .hover(|s| s.bg(c(CONTROL_HOVER)))
+                    .cursor_pointer()
+                    .text_size(px(13.5))
+                    .child("New recording")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pause();
+                        crate::recorder_ui::open_bar(cx);
+                        cx.notify();
+                    })),
+            )
             .child(
                 div()
                     .id("export-open")
@@ -700,6 +760,7 @@ impl Render for Editor {
         if !self.focused_once {
             self.focus.focus(window, cx);
             self.focused_once = true;
+            crate::platform::use_srgb(window);
         }
         let tl_bounds = self.timeline_bounds.clone();
         let topbar = self.render_topbar(cx);
@@ -717,6 +778,7 @@ impl Render for Editor {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     if this.drag.take().is_some() {
+                        this.trim_scale = None;
                         cx.notify();
                     }
                 }),

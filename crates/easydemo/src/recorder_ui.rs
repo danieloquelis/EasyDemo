@@ -26,8 +26,12 @@ const LEVEL_OVERLAY: isize = 24; // above normal windows, below the bar
 const LEVEL_BAR: isize = 26;
 const LEVEL_POPOVER: isize = 27;
 
+/// Close a window. Deferred, because a window can't be updated while it is dispatching the
+/// very event (e.g. a button click) that asked for it to close.
 pub fn close_window(h: AnyWindowHandle, cx: &mut App) {
-    let _ = h.update(cx, |_, window, _| window.remove_window());
+    cx.defer(move |cx| {
+        let _ = h.update(cx, |_, window, _| window.remove_window());
+    });
 }
 
 fn primary_bounds(cx: &App) -> Bounds<Pixels> {
@@ -79,12 +83,13 @@ pub fn close_bar(cx: &mut App) {
 
 pub struct RecordBar {
     styled: bool,
+    focus: gpui::FocusHandle,
 }
 
 impl RecordBar {
     fn new(cx: &mut Context<Self>) -> Self {
         cx.observe_global::<AppState>(|_, cx| cx.notify()).detach();
-        Self { styled: false }
+        Self { styled: false, focus: cx.focus_handle() }
     }
 }
 
@@ -144,6 +149,7 @@ impl Render for RecordBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.styled {
             platform::style_panel(window, &PanelStyle { radius: 22.0, level: Some(LEVEL_BAR), ..Default::default() });
+            self.focus.focus(window, cx);
             self.styled = true;
         }
         let s = cx.global::<AppState>();
@@ -155,6 +161,13 @@ impl Render for RecordBar {
         let (cam_label, mic_label, sound_label) = (s.camera_label(), s.mic_label(), s.sound_label());
 
         div()
+            .id("record-bar")
+            .track_focus(&self.focus)
+            .on_key_down(|ev, _, cx| {
+                if ev.keystroke.key == "escape" {
+                    cancel_selection(cx);
+                }
+            })
             .size_full()
             .flex()
             .items_center()
@@ -236,7 +249,11 @@ impl Render for RecordBar {
                     .cursor_pointer()
                     .hover(|s| s.bg(white(0.08)))
                     .child(icon(Icon::Folder).size(px(24.)).text_color(white(0.85)))
-                    .on_click(|_, _, cx| crate::library::open_library(cx)),
+                    .when(open == Some(PopoverKind::Library), |d| d.bg(white(0.12)))
+                    .on_click(|ev, window, cx| {
+                        let x = window.bounds().origin.x + ev.position().x;
+                        toggle_popover(PopoverKind::Library, x, cx);
+                    }),
             )
             .child(
                 div()
@@ -258,6 +275,16 @@ impl Render for RecordBar {
                     }),
             )
     }
+}
+
+/// Escape: close popovers and leave selection mode.
+fn cancel_selection(cx: &mut App) {
+    close_popover(cx);
+    hide_overlays(cx);
+    cx.update_global::<AppState, _>(|s, _| {
+        s.mode = None;
+        s.selection = Selection::None;
+    });
 }
 
 fn select_mode(mode: Mode, cx: &mut App) {
@@ -306,6 +333,9 @@ fn popover_size(kind: PopoverKind, s: &AppState) -> (f32, f32) {
             let apps = if s.settings.system_audio && !s.settings.system_audio_all { s.audio_apps().len() } else { 0 };
             (270.0, 22.0 + 44.0 * 2.0 + if apps > 0 { 50.0 + 44.0 * apps as f32 } else { 0.0 } + 10.0)
         }
+        PopoverKind::Library => {
+            (360.0, 20.0 + 26.0 + 40.0 * (crate::library::recent(s, 8).len().max(1) as f32 + 1.0) + 14.0)
+        }
         PopoverKind::Settings => (310.0, 420.0),
     }
 }
@@ -345,12 +375,14 @@ fn open_popover(kind: PopoverKind, anchor_x: Pixels, cx: &mut App) {
 fn refit_popover(cx: &mut App) {
     let Some((kind, h)) = cx.global::<AppState>().windows.popover else { return };
     let (w, hh) = popover_size(kind, cx.global::<AppState>());
-    let _ = h.update(cx, |_, window, _| {
+    cx.defer(move |cx| {
+        let _ = h.update(cx, |_, window, _| {
         let b = window.bounds();
         if (b.size.height - px(hh)).abs() > px(1.0) {
             // keep the bottom edge anchored above the bar
             window.resize(size(px(w), px(hh)));
         }
+        });
     });
 }
 
@@ -424,6 +456,7 @@ impl Render for Popover {
                             let id = id.clone();
                             update_settings(cx, |st| st.mic = Some(id));
                             close_popover(cx);
+                            ensure_microphone_permission(cx);
                         });
                     if m.is_default {
                         row = row.child(
@@ -521,6 +554,27 @@ impl Render for Popover {
                     }
                 }
                 col
+            }
+            PopoverKind::Library => {
+                let items = crate::library::recent(s, 8);
+                let mut col = div().flex().flex_col().child(header("Recent recordings"));
+                if items.is_empty() {
+                    col = col.child(
+                        div().h(px(40.)).flex().items_center().px(px(10.)).text_size(px(14.)).text_color(white(0.55)).child("No recordings yet"),
+                    );
+                }
+                for (i, (name, path)) in items.into_iter().enumerate() {
+                    col = col.child(menu_row(("recent", i), name, false).on_click(move |_, _, cx| {
+                        close_bar(cx);
+                        crate::editor::open_editor(path.clone(), cx);
+                    }));
+                }
+                col.child(div().py(px(4.)).child(divider())).child(
+                    menu_row("library-finder", "Show in Finder".into(), false).on_click(|_, _, cx| {
+                        close_popover(cx);
+                        crate::library::open_library(cx);
+                    }),
+                )
             }
             PopoverKind::Settings => {
                 let st = &s.settings;
@@ -750,6 +804,9 @@ impl Render for Overlay {
                 window,
                 &PanelStyle { radius: 0.0, level: Some(LEVEL_OVERLAY), shadow: false, ..Default::default() },
             );
+            // Explicitly opt in to mouse events: macOS otherwise lets clicks fall through
+            // the fully transparent hole around the highlighted window.
+            platform::set_ignores_mouse(window, false);
             self.styled = true;
         }
         let full = window.viewport_size();
@@ -835,6 +892,7 @@ impl Render for Overlay {
                         }
                     }))
                     .on_click(cx.listener(|this, _, _, cx| {
+                        log::debug!("overlay click, hover {:?}", this.hover.as_ref().map(|w| w.id));
                         if let Some(w) = this.hover.clone() {
                             cx.update_global::<AppState, _>(|s, _| s.selection = Selection::Window(w));
                         }
@@ -940,6 +998,7 @@ impl Render for Overlay {
 // ───────────────────────────── recording flow ─────────────────────────────
 
 pub fn start_recording(cx: &mut App) {
+    log::debug!("start_recording: mode {:?}, target {:?}", cx.global::<AppState>().mode, cx.global::<AppState>().target());
     let Some(target) = cx.global::<AppState>().target() else { return };
     let countdown = cx.global::<AppState>().settings.countdown;
     hide_overlays(cx);
@@ -963,6 +1022,10 @@ pub fn start_recording(cx: &mut App) {
 }
 
 fn begin(target: easydemo_engine::capture::CaptureTarget, cx: &mut App) {
+    if crate::testpattern::only() && !matches!(target, easydemo_engine::capture::CaptureTarget::Window { .. }) {
+        log::error!("self-test mode only records the test pattern window");
+        return;
+    }
     let s = cx.global::<AppState>();
     let label = match &s.selection {
         Selection::Window(w) => w.app.clone(),
@@ -978,10 +1041,22 @@ fn begin(target: easydemo_engine::capture::CaptureTarget, cx: &mut App) {
         hide_desktop_icons: s.settings.hide_desktop_icons,
         project_dir: s.new_project_dir(&label),
     };
+    if let Selection::Window(w) = &s.selection {
+        platform::activate_app(w.pid);
+    }
     let hide_dock = s.settings.hide_dock_icon;
     let highlight = s.settings.highlight_area;
     match spawn_recording(opts) {
-        Ok(handle) => {
+        Ok((handle, ready)) => {
+            let dir = handle.project_dir.clone();
+            cx.spawn(async move |cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { ready.recv().map_err(anyhow::Error::from).and_then(|r| r) })
+                    .await;
+                let _ = cx.update(|cx| recording_ready(&dir, result, cx));
+            })
+            .detach();
             if hide_dock {
                 platform::set_dock_icon_visible(false);
             }
@@ -994,6 +1069,26 @@ fn begin(target: easydemo_engine::capture::CaptureTarget, cx: &mut App) {
         Err(e) => {
             log::error!("failed to start recording: {e:#}");
             open_bar(cx);
+            show_notice(&format!("Couldn't start recording: {e}"), None, cx);
+        }
+    }
+}
+
+/// The recorder is running (start the clock) or couldn't start (go back to the bar).
+fn recording_ready(dir: &std::path::Path, result: anyhow::Result<()>, cx: &mut App) {
+    // Stopped, cancelled or restarted in the meantime.
+    if cx.global::<AppState>().recording.as_ref().is_none_or(|r| r.project_dir != dir) {
+        return;
+    }
+    match result {
+        Ok(()) => cx.update_global::<AppState, _>(|s, _| {
+            if let Some(r) = s.recording.as_mut() {
+                r.started = Some(std::time::Instant::now());
+            }
+        }),
+        Err(e) => {
+            log::error!("failed to start recording: {e:#}");
+            cancel_recording(cx);
             show_notice(&format!("Couldn't start recording: {e}"), None, cx);
         }
     }
@@ -1175,8 +1270,13 @@ impl Render for Hud {
             platform::style_panel(window, &PanelStyle { radius: 26.0, level: Some(LEVEL_BAR), ..Default::default() });
             self.styled = true;
         }
-        let elapsed = cx.global::<AppState>().recording.as_ref().map(|r| r.started.elapsed().as_secs()).unwrap_or(0);
-        let time = format!("{}:{:02}", elapsed / 60, elapsed % 60);
+        let time = match cx.global::<AppState>().recording.as_ref().map(|r| r.started) {
+            Some(None) => "Starting…".to_string(),
+            started => {
+                let elapsed = started.flatten().map(|t| t.elapsed().as_secs()).unwrap_or(0);
+                format!("{}:{:02}", elapsed / 60, elapsed % 60)
+            }
+        };
         div()
             .size_full()
             .flex()
@@ -1286,6 +1386,7 @@ pub fn debug_open_hud(cx: &mut App) {
 pub enum NoticeAction {
     ScreenSettings,
     CameraSettings,
+    MicrophoneSettings,
 }
 
 thread_local! {
@@ -1376,6 +1477,7 @@ impl Render for Notice {
                             .on_click(move |_, _, _| match a {
                                 NoticeAction::ScreenSettings => platform::open_screen_recording_settings(),
                                 NoticeAction::CameraSettings => platform::open_camera_settings(),
+                                NoticeAction::MicrophoneSettings => platform::open_microphone_settings(),
                             }),
                     ),
                 )
@@ -1408,6 +1510,44 @@ fn ensure_camera_permission(cx: &mut App) {
     }
 }
 
+/// Ask for microphone access when one is picked; explain if it was denied.
+fn ensure_microphone_permission(cx: &mut App) {
+    use easydemo_engine::camera::{microphone_permission, request_microphone_permission};
+    match microphone_permission() {
+        Some(true) => {}
+        Some(false) => show_notice(
+            "Microphone access is turned off for EasyDemo.",
+            Some(NoticeAction::MicrophoneSettings),
+            cx,
+        ),
+        None => {
+            cx.spawn(async move |cx| {
+                let granted = cx.background_executor().spawn(async move { request_microphone_permission() }).await;
+                if !granted {
+                    let _ = cx.update(|cx| {
+                        show_notice("Microphone access was denied.", Some(NoticeAction::MicrophoneSettings), cx);
+                        cx.update_global::<AppState, _>(|s, _| s.settings.mic = None);
+                    });
+                }
+            })
+            .detach();
+        }
+    }
+}
+
+/// Scene step `permissions`: show every system prompt and log the answers.
+pub fn debug_permissions(cx: &mut App) {
+    use easydemo_engine::camera::{request_camera_permission, request_microphone_permission};
+    check_screen_permission(cx);
+    log::info!("permission screen: {}", platform::screen_access_granted());
+    cx.background_executor()
+        .spawn(async move {
+            log::info!("permission camera: {}", request_camera_permission());
+            log::info!("permission microphone: {}", request_microphone_permission());
+        })
+        .detach();
+}
+
 /// On launch: make sure we can capture the screen, prompting if needed.
 pub fn check_screen_permission(cx: &mut App) {
     if platform::screen_access_granted() {
@@ -1423,4 +1563,27 @@ pub fn check_screen_permission(cx: &mut App) {
 
 pub fn debug_notice(cx: &mut App) {
     show_notice("This is a test notice.", Some(NoticeAction::ScreenSettings), cx);
+}
+
+/// Window handle by name, for debug input steps.
+pub fn debug_window(name: &str, cx: &App) -> Option<AnyWindowHandle> {
+    let w = &cx.global::<AppState>().windows;
+    match name {
+        "bar" => w.bar,
+        "popover" => w.popover.map(|p| p.1),
+        "overlay" => w.overlays.first().copied(),
+        "hud" => w.hud,
+        _ => None,
+    }
+}
+
+/// Finish an active recording before the app exits so it isn't lost.
+pub fn finish_recording_on_quit(cx: &mut App) {
+    if let Some(rec) = cx.update_global::<AppState, _>(|s, _| s.recording.take()) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = rec.tx.send(RecCmd::Stop(tx));
+        if let Ok(Err(e)) = rx.recv_timeout(Duration::from_secs(10)) {
+            log::error!("saving recording on quit: {e:#}");
+        }
+    }
 }

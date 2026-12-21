@@ -27,7 +27,7 @@ pub struct ExportOptions {
 
 impl ExportOptions {
     pub fn new(out: PathBuf) -> Self {
-        Self { out, height: 1080, fps: 60, codec: VideoCodec::H264, quality: 0.12 }
+        Self { out, height: 1080, fps: 60, codec: VideoCodec::H264, quality: 0.2 }
     }
 }
 
@@ -63,6 +63,7 @@ pub fn export(dir: &Path, project: &Project, opts: &ExportOptions, mut progress:
             bitrate: bitrate_for(layout.width, layout.height, opts.fps, opts.quality),
             realtime: false,
             adaptor: true,
+            srgb: true,
         }),
         has_audio.then(|| AudioSettings { realtime: false, ..Default::default() }),
     )?;

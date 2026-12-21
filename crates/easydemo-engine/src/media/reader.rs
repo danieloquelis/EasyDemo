@@ -10,7 +10,7 @@ use objc2_av_foundation::{
     AVURLAsset,
 };
 use objc2_core_foundation::CFRetained;
-use objc2_core_media::{CMBlockBuffer, CMSampleBuffer, CMTimeRange};
+use objc2_core_media::{CMBlockBuffer, CMTimeRange};
 use objc2_core_video::{
     CVPixelBuffer, kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferMetalCompatibilityKey,
     kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_32BGRA,

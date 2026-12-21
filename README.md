@@ -19,6 +19,12 @@ You can download it from the AppStore:
 
 [![Download on the App Store](https://developer.apple.com/assets/elements/badges/download-on-the-app-store.svg)](https://apps.apple.com/de/app/easydemo-screen-recorder/id6754762371?l=en-GB&mt=12)
 
+### Rust version (in development)
+
+The `rust-rewrite` branch holds a new version written in Rust, with automatic zooms, cursor smoothing and a
+timeline editor. It needs macOS 15 or later. Build it with `scripts/bundle.sh`, then open
+`target/release/EasyDemo.app`.
+
 ### Core Principles
 
 - **Offline-first:** All processing happens locally—no cloud, no external dependencies

@@ -17,7 +17,7 @@ fn time_at(ed: &Editor, x: Pixels) -> f64 {
     if b.size.width <= px(1.) {
         return 0.0;
     }
-    f64::from((x - b.origin.x) / b.size.width).clamp(0.0, 1.0) * ed.duration()
+    f64::from((x - b.origin.x) / b.size.width).clamp(0.0, 1.0) * ed.view_duration()
 }
 
 fn tick_step(dur: f64) -> f64 {
@@ -61,7 +61,8 @@ fn round_button(id: &'static str, i: Icon, big: bool) -> gpui::Stateful<gpui::Di
 }
 
 pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + use<> {
-    let dur = ed.duration().max(0.001);
+    let total = ed.duration();
+    let dur = ed.view_duration().max(0.001);
     let playhead = ed.playhead;
     let playing = ed.is_playing();
     let tl = &ed.project.timeline;
@@ -111,7 +112,7 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
                         .gap(px(4.))
                         .child(div().text_color(c(TEXT)).child(fmt_time(playhead)))
                         .child("/")
-                        .child(fmt_time(dur)),
+                        .child(fmt_time(total)),
                 ),
         );
 
@@ -166,7 +167,13 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
             }),
         );
     for (i, clip) in tl.clips.iter().enumerate() {
-        let start = tl.clip_output_start(i);
+        let mut start = tl.clip_output_start(i);
+        if let Some(TimelineDrag::ClipStart { id, orig, .. }) = ed.drag {
+            // Keep the dragged edge under the pointer until the drag ends.
+            if let Some(d) = tl.clips.iter().position(|c| c.id == id).filter(|d| *d <= i) {
+                start += (tl.clips[d].start - orig) / tl.clips[d].speed;
+            }
+        }
         let len = clip.output_len();
         let clip_id = clip.id;
         let (clip_start, clip_end) = (clip.start, clip.end);
@@ -197,7 +204,7 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
                                 let t = time_at(this, ev.position.x);
                                 this.selected_clip = Some(clip_id);
                                 this.selected_zoom = None;
-                                this.drag = Some(TimelineDrag::ClipStart { id: clip_id, orig: clip_start, anchor: t });
+                                this.begin_trim(TimelineDrag::ClipStart { id: clip_id, orig: clip_start, anchor: t });
                                 cx.notify();
                             }),
                         ))
@@ -208,7 +215,7 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
                                 let t = time_at(this, ev.position.x);
                                 this.selected_clip = Some(clip_id);
                                 this.selected_zoom = None;
-                                this.drag = Some(TimelineDrag::ClipEnd { id: clip_id, orig: clip_end, anchor: t });
+                                this.begin_trim(TimelineDrag::ClipEnd { id: clip_id, orig: clip_end, anchor: t });
                                 cx.notify();
                             }),
                         ))

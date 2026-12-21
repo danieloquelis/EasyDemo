@@ -15,7 +15,7 @@ use objc2_av_foundation::{
     AVAuthorizationStatus, AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceDiscoverySession, AVCaptureDeviceInput,
     AVCaptureDevicePosition, AVCaptureDeviceTypeBuiltInWideAngleCamera, AVCaptureDeviceTypeContinuityCamera,
     AVCaptureDeviceTypeExternal, AVCaptureOutput, AVCaptureSession, AVCaptureSessionPreset1280x720,
-    AVCaptureVideoDataOutput, AVCaptureVideoDataOutputSampleBufferDelegate, AVMediaTypeVideo,
+    AVCaptureVideoDataOutput, AVCaptureVideoDataOutputSampleBufferDelegate, AVMediaType, AVMediaTypeAudio, AVMediaTypeVideo,
 };
 use objc2_core_media::CMSampleBuffer;
 use objc2_core_video::{kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_32BGRA};
@@ -43,34 +43,55 @@ pub fn list_cameras() -> Vec<CameraInfo> {
             AVMediaTypeVideo,
             AVCaptureDevicePosition::Unspecified,
         );
-        session
+        let mut cameras: Vec<CameraInfo> = session
             .devices()
             .iter()
             .map(|d| CameraInfo { id: d.uniqueID().to_string(), name: d.localizedName().to_string() })
-            .collect()
+            .collect();
+        cameras.sort_by_key(|c| crate::content::is_phone(&c.name));
+        cameras
     }
 }
 
 /// Camera permission: Some(true) granted, Some(false) denied, None not determined.
 pub fn camera_permission() -> Option<bool> {
-    unsafe {
-        match AVCaptureDevice::authorizationStatusForMediaType(AVMediaTypeVideo.unwrap()) {
-            AVAuthorizationStatus::Authorized => Some(true),
-            AVAuthorizationStatus::NotDetermined => None,
-            _ => Some(false),
-        }
-    }
+    media_permission(unsafe { AVMediaTypeVideo.unwrap() })
+}
+
+/// Microphone permission, same values as [`camera_permission`].
+pub fn microphone_permission() -> Option<bool> {
+    media_permission(unsafe { AVMediaTypeAudio.unwrap() })
 }
 
 /// Ask for camera access (shows the system prompt once). Blocks until answered.
 pub fn request_camera_permission() -> bool {
+    request_media_permission(unsafe { AVMediaTypeVideo.unwrap() })
+}
+
+/// Ask for microphone access (shows the system prompt once). Blocks until answered.
+pub fn request_microphone_permission() -> bool {
+    request_media_permission(unsafe { AVMediaTypeAudio.unwrap() })
+}
+
+fn media_permission(kind: &AVMediaType) -> Option<bool> {
+    match unsafe { AVCaptureDevice::authorizationStatusForMediaType(kind) } {
+        AVAuthorizationStatus::Authorized => Some(true),
+        AVAuthorizationStatus::NotDetermined => None,
+        _ => Some(false),
+    }
+}
+
+fn request_media_permission(kind: &AVMediaType) -> bool {
     let (tx, rx) = mpsc::channel();
     let block = RcBlock::new(move |granted: Bool| {
         let _ = tx.send(granted.as_bool());
     });
-    unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(AVMediaTypeVideo.unwrap(), &block) };
+    unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(kind, &block) };
     rx.recv_timeout(Duration::from_secs(120)).unwrap_or(false)
 }
+
+/// Seconds of camera footage to record before the screen recording starts.
+const WARM_UP: f64 = 0.9;
 
 struct CamState {
     writer: Option<AssetWriter>,
@@ -121,6 +142,7 @@ define_class!(
                             bitrate: 6_000_000,
                             realtime: true,
                             adaptor: false,
+                            srgb: false,
                         }),
                         None,
                     ) {
@@ -213,6 +235,12 @@ impl CameraRecorder {
             session.startRunning();
             Ok(Self { session, _delegate: delegate, _queue: queue, state })
         }
+    }
+
+    /// True once frames have been arriving for long enough that the exposure has settled
+    /// (the first frames are black).
+    pub fn warmed_up(&self) -> bool {
+        self.state.lock().first_host.is_some_and(|t| crate::util::host_seconds() - t >= WARM_UP)
     }
 
     /// Stop and finalize. Returns the host time (seconds) of the first frame.

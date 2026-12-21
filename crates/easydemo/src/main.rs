@@ -14,9 +14,11 @@ mod widgets;
 use gpui::BorrowAppContext;
 use std::time::Duration;
 
-use gpui::App;
+use gpui::{App, KeyBinding, Menu, MenuItem, actions};
 
 use crate::state::{AppState, Mode, PopoverKind};
+
+actions!(easydemo, [Quit, NewRecording]);
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -32,8 +34,36 @@ fn main() {
 }
 
 fn run_app() {
-    gpui_platform::application().with_assets(icons::Assets).run(|cx: &mut App| {
+    let app = gpui_platform::application().with_assets(icons::Assets);
+    // Clicking the Dock icon brings the record bar back.
+    app.on_reopen(|cx| {
+        if cx.global::<AppState>().recording.is_none() {
+            recorder_ui::open_bar(cx);
+        }
+    });
+    app.run(|cx: &mut App| {
         cx.set_global(AppState::new());
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &NewRecording, cx| {
+            if cx.global::<AppState>().recording.is_none() {
+                recorder_ui::open_bar(cx);
+            }
+        });
+        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-n", NewRecording, None)]);
+        cx.set_menus([Menu {
+            name: "EasyDemo".into(),
+            items: vec![
+                MenuItem::action("New Recording", NewRecording),
+                MenuItem::separator(),
+                MenuItem::action("Quit EasyDemo", Quit),
+            ],
+            disabled: false,
+        }]);
+        cx.on_app_quit(|cx| {
+            recorder_ui::finish_recording_on_quit(cx);
+            async {}
+        })
+        .detach();
         let scene = std::env::var("EASYDEMO_SCENE").ok();
         match scene.as_deref() {
             Some(s) if s.starts_with("editor:") => {
@@ -74,6 +104,16 @@ fn apply_step(scene: String, delay_ms: u64, cx: &mut App) {
                 match part {
                     "settings" => recorder_ui::debug_open_popover(PopoverKind::Settings, pb * 0.75, cx),
                     "mic" => recorder_ui::debug_open_popover(PopoverKind::Mic, pb * 0.5, cx),
+                    "library" => recorder_ui::debug_open_popover(PopoverKind::Library, pb * 0.72, cx),
+                    "countdown" => cx.update_global::<AppState, _>(|s, _| {
+                        s.settings.countdown = 3;
+                        s.settings.hide_dock_icon = true;
+                    }),
+                    "close-editor" => {
+                        if let Some(h) = editor::debug_window() {
+                            recorder_ui::close_window(h, cx);
+                        }
+                    }
                     "sound" => recorder_ui::debug_open_popover(PopoverKind::Sound, pb * 0.62, cx),
                     "camera" => recorder_ui::debug_open_popover(PopoverKind::Camera, pb * 0.4, cx),
                     "display" => recorder_ui::debug_select_mode(Mode::Display, cx),
@@ -112,7 +152,20 @@ fn apply_step(scene: String, delay_ms: u64, cx: &mut App) {
                             }
                         });
                     }
+                    p if p.starts_with("mouse:") => debug_mouse(&p[6..], cx),
+                    p if p.starts_with("snap:") => {
+                        if let Ok(dir) = std::env::var("EASYDEMO_SNAPSHOT") {
+                            let name = p[5..].to_string();
+                            cx.background_executor()
+                                .spawn(async move {
+                                    let r = easydemo_engine::content::snapshot_own_windows(std::path::Path::new(&dir), &name);
+                                    println!("snap {name}: {} windows", r.map(|v| v.len()).unwrap_or(0));
+                                })
+                                .detach();
+                        }
+                    }
                     p if p.starts_with("ed.") => editor::debug_action(&p[3..], cx),
+                    "permissions" => recorder_ui::debug_permissions(cx),
                     "notice" => recorder_ui::debug_notice(cx),
                     "hud" => recorder_ui::debug_open_hud(cx),
                     _ => {}
@@ -129,7 +182,10 @@ fn schedule_snapshot(dir: String, cx: &mut App) {
         let dir2 = dir.clone();
         let res = cx
             .background_executor()
-            .spawn(async move { easydemo_engine::content::snapshot_own_windows(std::path::Path::new(&dir2), "win") })
+            .spawn(async move {
+                anyhow::ensure!(platform::screen_access_granted(), "no screen recording permission");
+                easydemo_engine::content::snapshot_own_windows(std::path::Path::new(&dir2), "win")
+            })
             .await;
         match res {
             Ok(paths) => {
@@ -140,6 +196,79 @@ fn schedule_snapshot(dir: String, cx: &mut App) {
             Err(e) => eprintln!("snapshot failed: {e:#}"),
         }
         let _ = cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+/// `WINDOW:X:Y` clicks, `WINDOW:X:Y:X2:Y2` drags. Events go straight to our own window, so the
+/// real pointer never moves.
+fn debug_mouse(spec: &str, cx: &mut App) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px};
+    let mut it = spec.split(':');
+    let name = it.next().unwrap_or("").to_string();
+    let n: Vec<f32> = it.filter_map(|v| v.parse().ok()).collect();
+    if n.len() < 2 {
+        return;
+    }
+    let a = point(px(n[0]), px(n[1]));
+    let b = if n.len() >= 4 { point(px(n[2]), px(n[3])) } else { a };
+    let mv = |p, pressed| {
+        PlatformInput::MouseMove(MouseMoveEvent { position: p, pressed_button: pressed, modifiers: Modifiers::default() })
+    };
+    let left = MouseButton::Left;
+    let mut events = vec![
+        mv(a, None),
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: left,
+            position: a,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }),
+    ];
+    if a != b {
+        for i in 1..=8 {
+            let f = i as f32 / 8.0;
+            events.push(mv(point(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f), Some(left)));
+        }
+    }
+    events.push(PlatformInput::MouseUp(MouseUpEvent {
+        button: left,
+        position: b,
+        modifiers: Modifiers::default(),
+        click_count: 1,
+    }));
+    let then_close = std::env::var_os("EASYDEMO_CLOSE_AFTER_MOUSE").is_some();
+    cx.spawn(async move |cx| {
+        for ev in events {
+            let ok = cx.update(|cx| {
+                let h = if name == "editor" { editor::debug_window() } else { recorder_ui::debug_window(&name, cx) };
+                match h {
+                    Some(h) => h
+                        .update(cx, |_, window, cx| {
+                            let before = window.mouse_position();
+                            let kind = format!("{ev:?}").chars().take(9).collect::<String>();
+                            window.dispatch_event(ev, cx);
+                            log::debug!("mouse {name} {kind} pointer was {before:?}");
+                        })
+                        .is_ok(),
+                    None => false,
+                }
+            });
+            if !ok {
+                log::error!("mouse step: window `{name}` is gone");
+                break;
+            }
+            // Let the UI redraw between events, as it would with a real mouse.
+            cx.background_executor().timer(Duration::from_millis(40)).await;
+        }
+        if then_close {
+            cx.update(|cx| {
+                if let Some(h) = editor::debug_window() {
+                    recorder_ui::close_window(h, cx);
+                }
+            });
+        }
     })
     .detach();
 }

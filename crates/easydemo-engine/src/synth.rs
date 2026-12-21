@@ -87,6 +87,7 @@ fn write_synthetic_camera(path: &Path, seconds: f64) -> anyhow::Result<()> {
             bitrate: bitrate_for(w, h, fps, 0.1),
             realtime: false,
             adaptor: true,
+            srgb: true,
         }),
         None,
     )?;
@@ -125,6 +126,7 @@ pub fn make_synthetic_project_with(dir: &Path, seconds: f64, with_audio: bool, w
             bitrate: bitrate_for(w, h, fps, 0.1),
             realtime: false,
             adaptor: true,
+            srgb: true,
         }),
         None,
     )?;
@@ -201,6 +203,7 @@ pub fn make_synthetic_project_with(dir: &Path, seconds: f64, with_audio: bool, w
         has_mic: false,
         has_camera: with_camera,
         camera_offset: 0.0,
+        corner_px: 0.0,
         created_at: 0,
     };
     let mut project = Project::new("Synthetic".into(), meta);

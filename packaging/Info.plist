@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>EasyDemo</string>
+    <key>CFBundleDisplayName</key>
+    <string>EasyDemo</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.easydemo.rust</string>
+    <key>CFBundleExecutable</key>
+    <string>EasyDemo</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>__VERSION__</string>
+    <key>CFBundleVersion</key>
+    <string>__BUILD__</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>15.0</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.video</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>
+    <key>NSCameraUsageDescription</key>
+    <string>EasyDemo uses your camera to add a webcam overlay to your recordings.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>EasyDemo records your microphone so you can narrate your recordings.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>EasyDemo records the display, window or area you choose.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>EasyDemo records sound from your apps along with the screen.</string>
+</dict>
+</plist>

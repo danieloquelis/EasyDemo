@@ -10,6 +10,11 @@ use gpui::{
 
 pub const TITLE: &str = "EasyDemo Test Pattern";
 
+/// Self-test guard: when set, only the test pattern window can be listed or recorded.
+pub fn only() -> bool {
+    std::env::var_os("EASYDEMO_ONLY_TESTPATTERN").is_some()
+}
+
 struct Pattern {
     started: Instant,
 }

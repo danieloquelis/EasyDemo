@@ -75,7 +75,9 @@ impl Composer {
 
     pub fn layout(&self, height: u32) -> OutputLayout {
         let r = &self.project.recording;
-        output_layout(r.width, r.height, &self.project.style, height)
+        let mut l = output_layout(r.width, r.height, &self.project.style, height);
+        l.radius = l.radius.max((r.corner_px / r.width.max(1) as f64) as f32 * l.screen.2);
+        l
     }
 
     pub fn cursor(&self) -> &SmoothedCursor {

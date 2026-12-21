@@ -50,6 +50,9 @@ pub struct RecordOptions {
     pub project_dir: PathBuf,
 }
 
+/// Start without a camera or microphone that hasn't delivered anything by then.
+const DEVICE_TIMEOUT: Duration = Duration::from_secs(6);
+
 struct Writers {
     screen: AssetWriter,
     system: Option<AssetWriter>,
@@ -58,6 +61,29 @@ struct Writers {
     last_video: f64,
     frames: u64,
     paused: bool,
+    mic_stats: MicStats,
+}
+
+/// What happened to the microphone samples, to notice lost audio.
+#[derive(Default, Debug)]
+struct MicStats {
+    /// Seconds after the start of the video.
+    first: Option<f64>,
+    last: f64,
+    written: u64,
+    dropped: u64,
+}
+
+impl MicStats {
+    fn add(&mut self, written: bool, t: f64) {
+        if written {
+            self.first.get_or_insert(t);
+            self.last = t;
+            self.written += 1;
+        } else {
+            self.dropped += 1;
+        }
+    }
 }
 
 pub struct Recorder {
@@ -72,6 +98,7 @@ pub struct Recorder {
     region: Rect,
     width: u32,
     height: u32,
+    corner_px: f64,
     started: Instant,
 }
 
@@ -91,6 +118,20 @@ fn sc_rect(x: f64, y: f64, w: f64, h: f64) -> screencapturekit::cg::CGRect {
 /// Reinterpret a screencapturekit sample buffer as an objc2 one (same CF object).
 fn as_cm(sb: &CMSampleBuffer) -> &objc2_core_media::CMSampleBuffer {
     unsafe { &*(sb.as_ptr() as *const objc2_core_media::CMSampleBuffer) }
+}
+
+/// Debug aid: which color space the system says the frames are in.
+fn log_color(sb: &objc2_core_media::CMSampleBuffer) {
+    use objc2_core_foundation::CFString;
+    use objc2_core_video::CVBufferCopyAttachment;
+    if !log::log_enabled!(log::Level::Debug) {
+        return;
+    }
+    let Some(img) = (unsafe { sb.image_buffer() }) else { return };
+    for key in ["CVImageBufferColorPrimaries", "CVImageBufferTransferFunction", "CGColorSpace"] {
+        let v = unsafe { CVBufferCopyAttachment(&img, &CFString::from_static_str(key), std::ptr::null_mut()) };
+        log::debug!("frame {key}: {:?}", v.map(|v| v.downcast::<CFString>().map(|s| s.to_string()).unwrap_or("set".into())));
+    }
 }
 
 impl Recorder {
@@ -155,6 +196,13 @@ impl Recorder {
         let even = |v: f64| ((v.round() as u32) + 1) & !1;
         let width = even(region.width * scale);
         let height = even(region.height * scale);
+        let corner_px = match &opts.target {
+            CaptureTarget::Window { .. } => window_corner_px(&filter, width, height).unwrap_or_else(|e| {
+                log::warn!("couldn't measure window corners: {e:#}");
+                0.0
+            }),
+            _ => 0.0,
+        };
 
         let mut config = SCStreamConfiguration::new()
             .with_width(width)
@@ -162,7 +210,9 @@ impl Recorder {
             .with_pixel_format(PixelFormat::BGRA)
             .with_shows_cursor(false)
             .with_fps(opts.fps)
-            .with_queue_depth(8);
+            .with_queue_depth(8)
+            // The whole pipeline works on sRGB values.
+            .with_color_space_name("kCGColorSpaceSRGB")?;
         if let Some(r) = source_rect {
             config = config.with_source_rect(r);
         }
@@ -177,9 +227,10 @@ impl Recorder {
                 height,
                 fps: opts.fps,
                 codec: VideoCodec::Hevc,
-                bitrate: bitrate_for(width, height, opts.fps, 0.09),
+                bitrate: bitrate_for(width, height, opts.fps, 0.2),
                 realtime: true,
                 adaptor: false,
+                srgb: true,
             }),
             None,
         )?;
@@ -201,6 +252,7 @@ impl Recorder {
             last_video: 0.0,
             frames: 0,
             paused: false,
+            mic_stats: MicStats::default(),
         })));
 
         // --- video stream
@@ -224,6 +276,7 @@ impl Recorder {
                         return;
                     }
                     if g.t0.is_none() {
+                        log_color(cm);
                         g.t0 = Some(pts);
                         g.screen.start_session(pts);
                         if let Some(s) = g.system.as_mut() {
@@ -241,6 +294,8 @@ impl Recorder {
                 SCStreamOutputType::Screen,
             )?;
         }
+
+        let mic_live = Arc::new(AtomicBool::new(false));
 
         // --- audio stream (system audio and/or mic). A separate stream lets us pick apps
         // independently of what is visible.
@@ -293,8 +348,10 @@ impl Recorder {
             }
             if opts.mic.is_some() {
                 let w = writers.clone();
+                let live = mic_live.clone();
                 s.add_output_handler(
                     move |sb: CMSampleBuffer, _t: SCStreamOutputType| {
+                        live.store(true, Ordering::Relaxed);
                         let cm = as_cm(&sb);
                         let mut guard = w.lock();
                         let Some(g) = guard.as_mut() else { return };
@@ -307,7 +364,8 @@ impl Recorder {
                             return;
                         }
                         if let Some(m) = g.mic.as_mut() {
-                            m.append_audio_sample(cm);
+                            let ok = m.append_audio_sample(cm);
+                            g.mic_stats.add(ok, cmtime_to_seconds(pts) - cmtime_to_seconds(t0));
                         }
                     },
                     SCStreamOutputType::Microphone,
@@ -340,11 +398,34 @@ impl Recorder {
             None => None,
         };
 
-        video_stream.start_capture().map_err(|e| anyhow!("start capture: {e}"))?;
+        // Microphones and cameras take a moment to deliver (a phone can take seconds), so the
+        // video starts last: its first frame is time zero for everything.
+        let mut wait_for_mic = opts.mic.is_some();
         if let Some(a) = &audio_stream {
             if let Err(e) = a.start_capture() {
                 log::warn!("audio capture failed: {e}");
+                wait_for_mic = false;
             }
+        }
+        let waiting = Instant::now();
+        while waiting.elapsed() < DEVICE_TIMEOUT {
+            let mic_ok = !wait_for_mic || mic_live.load(Ordering::Relaxed);
+            let camera_ok = camera.as_ref().is_none_or(|c| c.warmed_up());
+            if mic_ok && camera_ok {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        log::debug!("devices ready after {:.2}s", waiting.elapsed().as_secs_f64());
+        if let Err(e) = video_stream.start_capture() {
+            cursor_stop.store(true, Ordering::SeqCst);
+            if let Some(a) = &audio_stream {
+                let _ = a.stop_capture();
+            }
+            if let Some(c) = camera {
+                let _ = c.stop();
+            }
+            bail!("start capture: {e}");
         }
 
         Ok(Self {
@@ -359,6 +440,7 @@ impl Recorder {
             region,
             width,
             height,
+            corner_px,
             started: Instant::now(),
         })
     }
@@ -400,7 +482,13 @@ impl Recorder {
         let end = crate::util::cmtime_seconds(t0s + duration);
         let mut has_system = false;
         let mut has_mic = false;
-        let Writers { mut screen, system, mic, .. } = writers;
+        let Writers { mut screen, system, mic, mic_stats, .. } = writers;
+        if mic.is_some() {
+            log::debug!("{mic_stats:?}, video {duration:.2}s");
+            if mic_stats.dropped > 0 || mic_stats.last < duration - 0.5 || mic_stats.first.is_none_or(|f| f > 0.2) {
+                log::warn!("microphone audio is incomplete: {mic_stats:?}, video {duration:.2}s");
+            }
+        }
         screen.end_session(end);
         screen.finish().context("finalizing screen recording")?;
         if let Some(mut s) = system {
@@ -455,6 +543,7 @@ impl Recorder {
             has_mic,
             has_camera,
             camera_offset,
+            corner_px: self.corner_px,
             created_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs() as i64)
@@ -512,4 +601,24 @@ fn cursor_loop(stop: Arc<AtomicBool>, mut region: Rect, window_id: Option<u32>) 
         std::thread::sleep(period);
     }
     out
+}
+
+/// Measure the window's corner radius from the alpha channel of a still. This is how far the
+/// transparent part of a corner reaches along the top and bottom edges.
+fn window_corner_px(filter: &SCContentFilter, width: u32, height: u32) -> anyhow::Result<f64> {
+    use screencapturekit::screenshot_manager::{CGImageExt, SCScreenshotManager};
+    let config = SCStreamConfiguration::new().with_width(width).with_height(height).with_shows_cursor(false);
+    let img = SCScreenshotManager::capture_image(filter, &config).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (w, h) = (img.width(), img.height());
+    let rgba = img.rgba_data().map_err(|e| anyhow::anyhow!("{e}"))?;
+    anyhow::ensure!(w > 0 && h > 0 && rgba.len() >= w * h * 4, "unexpected image size");
+    let clear = |x: usize, y: usize| rgba[(y * w + x) * 4 + 3] < 250;
+    let max = (w.min(h) / 4).min(160);
+    let mut r = 0;
+    for y in [0, h - 1] {
+        r = r.max((0..max).take_while(|x| clear(*x, y)).count());
+        r = r.max((0..max).take_while(|x| clear(w - 1 - *x, y)).count());
+    }
+    // A run that never ends is a transparent edge, not a rounded corner.
+    Ok(if r >= max { 0.0 } else { r as f64 })
 }

@@ -60,6 +60,10 @@ pub struct RecordingMeta {
     /// Camera start offset relative to screen start (seconds).
     #[serde(default)]
     pub camera_offset: f64,
+    /// Radius of the recorded window's own rounded corners, in `screen.mov` pixels. The video has
+    /// no alpha, so those corners are black and must always be masked.
+    #[serde(default)]
+    pub corner_px: f64,
     /// Unix timestamp (seconds) the recording was made.
     pub created_at: i64,
 }

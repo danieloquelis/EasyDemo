@@ -109,6 +109,35 @@ fragment float4 shadow_fs(VOut in [[stage_in]], constant Quad& q [[buffer(0)]]) 
     return float4(0.0, 0.0, 0.0, a * q.color.a * q.params.w);
 }
 
+// Catmull-Rom upscaling (9 bilinear taps): keeps text crisp when zoomed in.
+float3 sample_bicubic(texture2d<float> tex, sampler s, float2 uv, float2 size) {
+    float2 pos = uv * size;
+    float2 c = floor(pos - 0.5) + 0.5;
+    float2 f = pos - c;
+    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    float2 w3 = f * f * (-0.5 + 0.5 * f);
+    float2 w12 = w1 + w2;
+    float2 xs[3] = { (c - 1.0) / size, (c + w2 / w12) / size, (c + 2.0) / size };
+    float2 ws[3] = { w0, w12, w3 };
+    float3 sum = 0.0;
+    for (int j = 0; j < 3; j++) {
+        for (int i = 0; i < 3; i++) {
+            sum += tex.sample(s, float2(xs[i].x, xs[j].y), level(0.0)).rgb * ws[i].x * ws[j].y;
+        }
+    }
+    return saturate(sum);
+}
+
+// Sharp at any scale: bicubic when enlarging, slightly sharpened mipmaps when shrinking.
+float3 sample_sharp(texture2d<float> tex, sampler s, float2 uv) {
+    float2 size = float2(tex.get_width(), tex.get_height());
+    float texels = length(fwidth(uv * size)) * 0.7071;
+    float3 small = tex.sample(s, uv, bias(-0.6)).rgb;
+    return texels < 0.99 ? sample_bicubic(tex, s, uv, size) : small;
+}
+
 // The recorded screen: textured rounded rect with optional inset border.
 fragment float4 screen_fs(VOut in [[stage_in]], constant Quad& q [[buffer(0)]],
                           texture2d<float> tex [[texture(0)]], sampler s [[sampler(0)]]) {
@@ -116,8 +145,7 @@ fragment float4 screen_fs(VOut in [[stage_in]], constant Quad& q [[buffer(0)]],
     float d = sd_round_rect(in.local - half_size, half_size, q.params.x);
     float aa = max(q.params.y, 0.75);
     float mask = 1.0 - smoothstep(-aa, aa, d);
-    float4 c = tex.sample(s, in.uv);
-    c.a = 1.0;
+    float4 c = float4(sample_sharp(tex, s, in.uv), 1.0);
     // Inset hairline.
     float inset = q.extra.x;
     if (inset > 0.0) {

@@ -10,7 +10,7 @@ use objc2_core_audio_types::AudioStreamBasicDescription;
 use objc2_core_foundation::CFRetained;
 use objc2_core_media::{
     CMAudioFormatDescription, CMAudioFormatDescriptionCreate, CMAudioSampleBufferCreateReadyWithPacketDescriptions,
-    CMBlockBuffer, CMBlockBufferCreateWithMemoryBlock, CMBlockBufferFlags, CMBlockBufferReplaceDataBytes,
+    CMBlockBuffer, CMBlockBufferCreateWithMemoryBlock, CMBlockBufferReplaceDataBytes,
     CMFormatDescription, CMSampleBuffer, CMTime,
 };
 

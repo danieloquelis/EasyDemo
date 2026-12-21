@@ -81,8 +81,11 @@ pub fn slider(id: impl Into<SharedString>, value: f32, on_change: Handler<f32>) 
     let id: SharedString = id.into();
     let v = value.clamp(0.0, 1.0);
     let drag = SliderDrag { id: id.clone() };
+    let cb_down = on_change.clone();
     let cb_move = on_change;
     let id_move = id.clone();
+    let track = Rc::new(std::cell::Cell::new(gpui::Bounds::<Pixels>::default()));
+    let track_set = track.clone();
     div()
         .id(ElementId::Name(format!("slider-{id}").into()))
         .relative()
@@ -112,6 +115,13 @@ pub fn slider(id: impl Into<SharedString>, value: f32, on_change: Handler<f32>) 
                 .border_2()
                 .border_color(c(PURPLE)),
         )
+        .child(gpui::canvas(move |b, _, _| track_set.set(b), |_, _, _, _| ()).absolute().top_0().left_0().size_full())
+        .on_mouse_down(gpui::MouseButton::Left, move |ev, w, cx| {
+            let b = track.get();
+            if b.size.width > px(1.) {
+                cb_down(((ev.position.x - b.origin.x) / b.size.width).clamp(0.0, 1.0), w, cx);
+            }
+        })
         .on_drag(drag, |_, _, _, cx| cx.new(|_| EmptyView))
         .on_drag_move::<SliderDrag>(move |ev, w, cx| {
             if ev.drag(cx).id != id_move {

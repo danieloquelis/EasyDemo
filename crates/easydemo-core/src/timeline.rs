@@ -171,7 +171,10 @@ impl Timeline {
     /// Generate zoom segments from click activity (replacing existing auto ones).
     pub fn auto_zooms(&mut self, clicks: &[Click]) {
         self.zooms.clear();
-        let groups = group_clicks(clicks, 2.5);
+        // The last moment usually holds the click on the Stop button.
+        let last = self.source_duration - 0.6;
+        let clicks: Vec<Click> = clicks.iter().copied().filter(|c| c.t < last).collect();
+        let groups = group_clicks(&clicks, 2.5);
         for (start, end) in groups {
             let s = (start - 0.6).max(0.0);
             let mut e = (end + 1.8).min(self.source_duration);
@@ -246,5 +249,12 @@ mod tests {
         tl.add_zoom(3.0, 6.0, 2.0, ZoomTarget::Auto);
         assert_eq!(tl.zooms.len(), 2);
         assert!(tl.zooms[1].start >= tl.zooms[0].end);
+    }
+
+    #[test]
+    fn stop_click_makes_no_zoom() {
+        let mut tl = Timeline::new(10.0);
+        tl.auto_zooms(&[Click { t: 9.8, x: 0.5, y: 0.95 }]);
+        assert!(tl.zooms.is_empty());
     }
 }

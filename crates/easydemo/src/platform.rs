@@ -4,7 +4,7 @@ use block2::RcBlock;
 use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
-use objc2_foundation::{NSArray, NSBundle, NSDate, NSDateFormatter, NSInteger, NSLocale, NSString, NSURL};
+use objc2_foundation::{NSArray, NSBundle, NSDate, NSDateFormatter, NSInteger, NSLocale, NSRect, NSString, NSURL};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 fn ns_view(window: &gpui::Window) -> Option<*mut AnyObject> {
@@ -85,6 +85,42 @@ pub fn style_panel(window: &gpui::Window, style: &PanelStyle) {
         unsafe {
             let _: () = msg_send![win, release];
         }
+    });
+}
+
+/// Run `f` on the window after the current event, because moving a window calls back into GPUI.
+fn with_window_later(window: &gpui::Window, f: impl FnOnce(*mut AnyObject) + Send + 'static) {
+    let Some(win) = ns_window(window) else { return };
+    unsafe {
+        let _: *mut AnyObject = msg_send![win, retain];
+    }
+    let ptr = win as usize;
+    dispatch2::DispatchQueue::main().exec_async(move || {
+        let win = ptr as *mut AnyObject;
+        f(win);
+        unsafe {
+            let _: () = msg_send![win, release];
+        }
+    });
+}
+
+/// Move a window by some points, down and to the right.
+pub fn move_window_by(window: &gpui::Window, dx: f64, dy: f64) {
+    with_window_later(window, move |win| unsafe {
+        let mut f: NSRect = msg_send![win, frame];
+        f.origin.x += dx;
+        f.origin.y -= dy;
+        let _: () = msg_send![win, setFrameOrigin: f.origin];
+    });
+}
+
+/// Change a window's height without moving its top edge.
+pub fn set_height_below_top(window: &gpui::Window, height: f64) {
+    with_window_later(window, move |win| unsafe {
+        let mut f: NSRect = msg_send![win, frame];
+        f.origin.y += f.size.height - height;
+        f.size.height = height;
+        let _: () = msg_send![win, setFrame: f, display: Bool::YES];
     });
 }
 
@@ -181,9 +217,14 @@ fn open_url(url: &NSURL) {
     }
 }
 
+/// Running a scripted self-test that saves pictures of our windows.
+pub fn is_self_test() -> bool {
+    std::env::var_os("EASYDEMO_SNAPSHOT").is_some()
+}
+
 /// Reveal a file in Finder.
 pub fn reveal_in_finder(path: &std::path::Path) {
-    if std::env::var_os("EASYDEMO_SNAPSHOT").is_some() {
+    if is_self_test() {
         return;
     }
     let urls = NSArray::from_retained_slice(&[file_url(path)]);

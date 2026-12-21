@@ -22,6 +22,16 @@ pub struct Settings {
     pub system_audio_apps: Vec<String>,
     pub output_dir: Option<PathBuf>,
     pub fps: u32,
+    /// Where the record bar was dragged to; None = bottom center of the main display.
+    pub bar_position: Option<BarPosition>,
+}
+
+/// Top left corner of the record bar, relative to its display.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct BarPosition {
+    pub display: u64,
+    pub x: f32,
+    pub y: f32,
 }
 
 impl Default for Settings {
@@ -39,6 +49,7 @@ impl Default for Settings {
             system_audio_apps: Vec::new(),
             output_dir: None,
             fps: 60,
+            bar_position: None,
         }
     }
 }

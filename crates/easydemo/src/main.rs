@@ -78,6 +78,7 @@ fn run_app() {
         }]);
         cx.on_app_quit(|cx| {
             recorder_ui::finish_recording_on_quit(cx);
+            cx.global::<state::AppState>().settings.save();
             async {}
         })
         .detach();

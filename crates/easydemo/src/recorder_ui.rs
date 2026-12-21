@@ -15,6 +15,7 @@ use gpui::{
 use crate::icons::{Icon, icon};
 use crate::platform::{self, PanelStyle};
 use crate::state::{AppState, Mode, PopoverKind, RecCmd, Selection, spawn_recording};
+use crate::settings::BarPosition;
 use crate::theme::*;
 use crate::widgets::{Handler, divider, segmented, switch, vdivider};
 
@@ -56,26 +57,64 @@ fn panel_options(bounds: Bounds<Pixels>, display: Option<DisplayId>, bg: WindowB
 
 // ───────────────────────────── record bar ─────────────────────────────
 
+/// Where the record bar is, or will open. Bounds are relative to its display.
+struct BarPlace {
+    bar: Bounds<Pixels>,
+    screen: gpui::Size<Pixels>,
+    display: Option<DisplayId>,
+}
+
+fn bar_place(cx: &App) -> BarPlace {
+    let saved = cx.global::<AppState>().settings.bar_position;
+    // The display it was left on may be unplugged by now.
+    let on = saved.and_then(|p| cx.displays().into_iter().find(|d| u64::from(d.id()) == p.display).map(|d| (p, d)));
+    let bar = size(px(BAR_W), px(BAR_H));
+    match on {
+        Some((p, d)) => {
+            let screen = d.bounds().size;
+            BarPlace { bar: Bounds { origin: keep_on_screen(point(px(p.x), px(p.y)), bar, screen), size: bar }, screen, display: Some(d.id()) }
+        }
+        None => {
+            let screen = primary_bounds(cx).size;
+            let origin = point((screen.width - bar.width) / 2.0, screen.height - bar.height - px(BAR_BOTTOM));
+            BarPlace { bar: Bounds { origin, size: bar }, screen, display: None }
+        }
+    }
+}
+
+fn keep_on_screen(p: Point<Pixels>, s: gpui::Size<Pixels>, screen: gpui::Size<Pixels>) -> Point<Pixels> {
+    let fit = |v: Pixels, len: Pixels, max: Pixels| v.min(max - len - px(8.)).max(px(8.));
+    point(fit(p.x, s.width, screen.width), fit(p.y, s.height, screen.height))
+}
+
+/// Place a panel above the bar, or below it when there is more room there.
+/// Returns its top left corner and whether it is below.
+fn beside_bar(place: &BarPlace, center_x: Pixels, s: gpui::Size<Pixels>, gap: Pixels) -> (Point<Pixels>, bool) {
+    let above = place.bar.top();
+    let under = place.screen.height - place.bar.bottom();
+    let below = above < s.height + gap + px(30.) && under > above;
+    let y = if below { place.bar.bottom() + gap } else { place.bar.top() - s.height - gap };
+    (keep_on_screen(point(center_x - s.width / 2.0, y), s, place.screen), below)
+}
+
 pub fn open_bar(cx: &mut App) {
     if cx.global::<AppState>().windows.bar.is_some() {
         return;
     }
-    let pb = primary_bounds(cx);
-    let bounds = Bounds {
-        origin: point((pb.size.width - px(BAR_W)) / 2.0, pb.size.height - px(BAR_H + BAR_BOTTOM)),
-        size: size(px(BAR_W), px(BAR_H)),
-    };
-    let opts = panel_options(bounds, None, WindowBackgroundAppearance::Blurred, true);
+    let place = bar_place(cx);
+    let mut opts = panel_options(place.bar, place.display, WindowBackgroundAppearance::Blurred, true);
+    opts.is_movable = true;
     cx.open_window(opts, |window, cx| {
         let handle = window.window_handle();
         cx.update_global::<AppState, _>(|s, _| s.windows.bar = Some(handle));
-        cx.new(|cx| RecordBar::new(cx))
+        cx.new(|cx| RecordBar::new(window, cx))
     })
     .detach_and_log_err(cx);
 }
 
 pub fn close_bar(cx: &mut App) {
     close_popover(cx);
+    cx.global::<AppState>().settings.save();
     if let Some(h) = cx.update_global::<AppState, _>(|s, _| s.windows.bar.take()) {
         close_window(h, cx);
     }
@@ -84,12 +123,93 @@ pub fn close_bar(cx: &mut App) {
 pub struct RecordBar {
     styled: bool,
     focus: gpui::FocusHandle,
+    grab: Grab,
+}
+
+/// Dragging the bar with the mouse. It can start anywhere, also on a button, so a press only becomes
+/// a drag after a few points.
+#[derive(Clone, Copy, PartialEq)]
+enum Grab {
+    None,
+    Pressed(Point<Pixels>),
+    Dragging(Point<Pixels>),
 }
 
 impl RecordBar {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_global::<AppState>(|_, cx| cx.notify()).detach();
-        Self { styled: false, focus: cx.focus_handle() }
+        let mut last = window.bounds().origin;
+        cx.observe_window_bounds(window, move |_, window, cx| {
+            let at = window.bounds().origin;
+            let Some(display) = window.display(cx) else { return };
+            if at != last {
+                last = at;
+                let p = BarPosition { display: display.id().into(), x: at.x.into(), y: at.y.into() };
+                log::debug!("bar moved to {p:?}");
+                // Written to disk when the bar closes or the app quits.
+                cx.update_global::<AppState, _>(|s, _| s.settings.bar_position = Some(p));
+            }
+        })
+        .detach();
+        Self { styled: false, focus: cx.focus_handle(), grab: Grab::None }
+    }
+
+    /// Listens before the buttons do, and also when a fast drag leaves the window.
+    fn drag_area(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let me = cx.entity().downgrade();
+        gpui::canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let bar = me.clone();
+                window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, cx| {
+                    if phase.capture() && ev.button == MouseButton::Left {
+                        let _ = bar.update(cx, |this, _| this.grab = Grab::Pressed(ev.position));
+                    }
+                });
+                let bar = me.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                    if !phase.capture() {
+                        return;
+                    }
+                    let held = ev.pressed_button == Some(MouseButton::Left);
+                    let start = bar.update(cx, |this, _| match this.grab {
+                        Grab::Pressed(p) if held && (ev.position - p).magnitude() > 4.0 => {
+                            this.grab = Grab::Dragging(p);
+                            true
+                        }
+                        Grab::Pressed(_) if !held => {
+                            this.grab = Grab::None;
+                            false
+                        }
+                        _ => false,
+                    });
+                    if start.unwrap_or(false) {
+                        close_popover(cx);
+                        if !platform::is_self_test() {
+                            window.start_window_move();
+                        }
+                    }
+                });
+                let bar = me.clone();
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+                    if !phase.capture() || ev.button != MouseButton::Left {
+                        return;
+                    }
+                    let grab = bar.update(cx, |this, _| std::mem::replace(&mut this.grab, Grab::None));
+                    if let Ok(Grab::Dragging(from)) = grab {
+                        // Letting go over a button must not press it.
+                        cx.stop_propagation();
+                        if platform::is_self_test() {
+                            // Simulated events can't start a real window drag.
+                            let d = ev.position - from;
+                            platform::move_window_by(window, f32::from(d.x) as f64, f32::from(d.y) as f64);
+                        }
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
     }
 }
 
@@ -178,6 +298,7 @@ impl Render for RecordBar {
             .border_1()
             .border_color(white(0.16))
             .text_color(white(0.95))
+            .child(self.drag_area(cx))
             .child(
                 div()
                     .id("close")
@@ -351,16 +472,15 @@ fn toggle_popover(kind: PopoverKind, anchor_x: Pixels, cx: &mut App) {
 }
 
 fn open_popover(kind: PopoverKind, anchor_x: Pixels, cx: &mut App) {
-    let pb = primary_bounds(cx);
+    let place = bar_place(cx);
     let (w, h) = popover_size(kind, cx.global::<AppState>());
-    let bar_top = pb.size.height - px(BAR_H + BAR_BOTTOM);
-    let x = (anchor_x - px(w / 2.0)).max(px(8.)).min(pb.size.width - px(w + 8.0));
-    let bounds = Bounds { origin: point(x, bar_top - px(h + 8.0)), size: size(px(w), px(h)) };
-    let opts = panel_options(bounds, None, WindowBackgroundAppearance::Blurred, true);
+    let panel = size(px(w), px(h));
+    let (origin, below) = beside_bar(&place, anchor_x, panel, px(8.));
+    let opts = panel_options(Bounds { origin, size: panel }, place.display, WindowBackgroundAppearance::Blurred, true);
     cx.open_window(opts, move |window, cx| {
         let handle = window.window_handle();
         cx.update_global::<AppState, _>(|s, _| s.windows.popover = Some((kind, handle)));
-        cx.new(|cx| Popover::new(kind, cx))
+        cx.new(|cx| Popover::new(kind, below, cx))
     })
     .detach_and_log_err(cx);
 }
@@ -370,25 +490,32 @@ fn refit_popover(cx: &mut App) {
     let Some((kind, h)) = cx.global::<AppState>().windows.popover else { return };
     let (w, hh) = popover_size(kind, cx.global::<AppState>());
     cx.defer(move |cx| {
-        let _ = h.update(cx, |_, window, _| {
-        let b = window.bounds();
-        if (b.size.height - px(hh)).abs() > px(1.0) {
-            // keep the bottom edge anchored above the bar
-            window.resize(size(px(w), px(hh)));
-        }
+        let _ = h.update(cx, |view, window, cx| {
+            let below = view.downcast::<Popover>().is_ok_and(|p| p.read(cx).below);
+            if (window.bounds().size.height - px(hh)).abs() <= px(1.0) {
+                return;
+            }
+            // Keep the edge next to the bar in place.
+            if below {
+                platform::set_height_below_top(window, hh as f64);
+            } else {
+                window.resize(size(px(w), px(hh)));
+            }
         });
     });
 }
 
 pub struct Popover {
     kind: PopoverKind,
+    /// Opened below the bar instead of above it.
+    below: bool,
     styled: bool,
 }
 
 impl Popover {
-    fn new(kind: PopoverKind, cx: &mut Context<Self>) -> Self {
+    fn new(kind: PopoverKind, below: bool, cx: &mut Context<Self>) -> Self {
         cx.observe_global::<AppState>(|_, cx| cx.notify()).detach();
-        Self { kind, styled: false }
+        Self { kind, below, styled: false }
     }
 }
 
@@ -1221,10 +1348,11 @@ pub struct Hud {
 }
 
 fn open_hud(cx: &mut App) {
-    let pb = primary_bounds(cx);
+    // Takes the place of the bar.
+    let place = bar_place(cx);
     let (w, h) = (px(300.), px(52.));
-    let bounds = Bounds { origin: point((pb.size.width - w) / 2.0, pb.size.height - h - px(BAR_BOTTOM)), size: size(w, h) };
-    let opts = panel_options(bounds, None, WindowBackgroundAppearance::Blurred, false);
+    let bounds = Bounds { origin: point(place.bar.center().x - w / 2.0, place.bar.bottom() - h), size: size(w, h) };
+    let opts = panel_options(bounds, place.display, WindowBackgroundAppearance::Blurred, false);
     cx.open_window(opts, |window, cx| {
         let handle = window.window_handle();
         cx.update_global::<AppState, _>(|s, _| s.windows.hud = Some(handle));
@@ -1403,11 +1531,10 @@ pub fn show_notice(text: &str, action: Option<NoticeAction>, cx: &mut App) {
     if let Some(h) = NOTICE.with(|n| n.take()) {
         close_window(h, cx);
     }
-    let pb = primary_bounds(cx);
-    let (w, h) = (px(520.), px(if action.is_some() { 96. } else { 64. }));
-    let bar_top = pb.size.height - px(BAR_H + BAR_BOTTOM);
-    let bounds = Bounds { origin: point((pb.size.width - w) / 2.0, bar_top - h - px(10.)), size: size(w, h) };
-    let opts = panel_options(bounds, None, WindowBackgroundAppearance::Blurred, false);
+    let place = bar_place(cx);
+    let panel = size(px(520.), px(if action.is_some() { 96. } else { 64. }));
+    let (origin, _) = beside_bar(&place, place.bar.center().x, panel, px(10.));
+    let opts = panel_options(Bounds { origin, size: panel }, place.display, WindowBackgroundAppearance::Blurred, false);
     let text = text.to_string();
     cx.open_window(opts, move |window, cx| {
         NOTICE.with(|n| n.set(Some(window.window_handle())));
@@ -1584,5 +1711,34 @@ pub fn finish_recording_on_quit(cx: &mut App) {
         if let Ok(Err(e)) = rx.recv_timeout(Duration::from_secs(10)) {
             log::error!("saving recording on quit: {e:#}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn place(x: f32, y: f32) -> BarPlace {
+        let bar = Bounds { origin: point(px(x), px(y)), size: size(px(BAR_W), px(BAR_H)) };
+        BarPlace { bar, screen: size(px(1512.), px(982.)), display: None }
+    }
+
+    #[test]
+    fn menus_open_where_there_is_room() {
+        let menu = size(px(300.), px(400.));
+        let (p, below) = beside_bar(&place(291., 878.), px(700.), menu, px(8.));
+        assert_eq!((p, below), (point(px(550.), px(470.)), false));
+        let (p, below) = beside_bar(&place(291., 40.), px(700.), menu, px(8.));
+        assert_eq!((p, below), (point(px(550.), px(116.)), true));
+        // Never past the edge of the screen.
+        assert_eq!(beside_bar(&place(574., 40.), px(1500.), menu, px(8.)).0.x, px(1204.));
+    }
+
+    #[test]
+    fn bar_stays_on_a_smaller_screen() {
+        let bar = size(px(BAR_W), px(BAR_H));
+        let screen = size(px(1280.), px(800.));
+        assert_eq!(keep_on_screen(point(px(900.), px(1200.)), bar, screen), point(px(342.), px(724.)));
+        assert_eq!(keep_on_screen(point(px(-50.), px(-9.)), bar, screen), point(px(8.), px(8.)));
     }
 }

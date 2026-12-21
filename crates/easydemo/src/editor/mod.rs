@@ -80,6 +80,7 @@ pub fn debug_action(cmd: &str, cx: &mut App) {
                 let s = this.source_time();
                 this.add_layout_at(s, k, cx)
             }
+            "timeline-zoom" => this.set_timeline_zoom(arg.parse().unwrap_or(1.0), cx),
             "crop-open" => this.camera_ui.screen_crop = true,
             "split" => this.split_at_playhead(cx),
             "select-clip" => {
@@ -182,6 +183,9 @@ pub struct Editor {
     /// Timeline length frozen while trimming, so the scale doesn't shift under the pointer.
     trim_scale: Option<f64>,
     pub timeline_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// How many times wider than the window the timeline is.
+    timeline_zoom: f32,
+    pub timeline_scroll: gpui::ScrollHandle,
     pub manual_dot_bounds: Rc<Cell<Bounds<Pixels>>>,
     camera_ui: camera_ui::CameraUi,
     menu: Option<Menu>,
@@ -280,6 +284,8 @@ impl Editor {
             drag: None,
             trim_scale: None,
             timeline_bounds: Rc::new(Cell::new(Bounds::default())),
+            timeline_zoom: 1.0,
+            timeline_scroll: gpui::ScrollHandle::new(),
             manual_dot_bounds: Rc::new(Cell::new(Bounds::default())),
             camera_ui: Default::default(),
             menu: None,
@@ -298,6 +304,42 @@ impl Editor {
     /// Seconds spanned by the timeline's full width.
     pub fn view_duration(&self) -> f64 {
         self.trim_scale.unwrap_or_else(|| self.duration())
+    }
+
+    /// Closest timeline zoom: about four seconds across the window.
+    pub fn max_timeline_zoom(&self) -> f32 {
+        (self.duration() / 4.0).clamp(1.0, 1000.0) as f32
+    }
+
+    pub fn timeline_zoom(&self) -> f32 {
+        self.timeline_zoom.clamp(1.0, self.max_timeline_zoom())
+    }
+
+    pub fn set_timeline_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        self.timeline_zoom = zoom.clamp(1.0, self.max_timeline_zoom());
+        self.scroll_to_playhead(0.5);
+        cx.notify();
+    }
+
+    /// Scroll the timeline so the playhead sits at `place` (0 left, 1 right) of the window.
+    fn scroll_to_playhead(&self, place: f32) {
+        let view = self.timeline_scroll.bounds().size.width;
+        let at = view * self.timeline_zoom() * (self.playhead / self.view_duration().max(0.001)) as f32;
+        let end = view * (self.timeline_zoom() - 1.0);
+        let x = (at - view * place).min(end).max(px(0.));
+        self.timeline_scroll.set_offset(gpui::point(-x, px(0.)));
+    }
+
+    /// Follow the playhead when it leaves the visible part of the timeline.
+    fn follow_playhead(&self) {
+        let (view, track) = (self.timeline_scroll.bounds(), self.timeline_bounds.get());
+        if self.timeline_zoom() <= 1.0 || view.size.width <= px(1.) {
+            return;
+        }
+        let x = track.origin.x + track.size.width * (self.playhead / self.view_duration().max(0.001)) as f32;
+        if x < view.origin.x || x > view.origin.x + view.size.width {
+            self.scroll_to_playhead(0.08);
+        }
     }
 
     pub fn begin_trim(&mut self, drag: TimelineDrag) {
@@ -408,6 +450,9 @@ impl Editor {
             self.playing = Some((Instant::now(), self.playhead));
             self.audio.play_from(self.playhead);
         }
+        if self.drag.is_none() {
+            self.follow_playhead();
+        }
         self.frame_dirty = true;
         cx.notify();
     }
@@ -441,6 +486,9 @@ impl Editor {
                             this.audio.stop();
                         } else {
                             this.playhead = t;
+                            if this.drag.is_none() {
+                                this.follow_playhead();
+                            }
                         }
                         this.frame_dirty = true;
                         cx.notify();

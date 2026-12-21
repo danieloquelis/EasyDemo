@@ -10,7 +10,7 @@ use gpui::{
 use super::{Editor, TimelineDrag, fmt_time};
 use crate::icons::{Icon, icon};
 use crate::theme::*;
-use crate::widgets::tip;
+use crate::widgets::{slider, tip};
 
 const TRACK_PAD: f32 = 20.0;
 
@@ -69,9 +69,20 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
     let playing = ed.is_playing();
     let tl = &ed.project.timeline;
 
+    let zoom = ed.timeline_zoom();
+    let max_zoom = ed.max_timeline_zoom();
+    // Pixels per second, to know what fits into a block.
+    let view = ed.timeline_scroll.bounds().size.width;
+    let scale = (f32::from(view) * zoom - 2.0 * TRACK_PAD) as f64 / dur;
+
+    let set_zoom = Editor::handler(cx, |this, v: f32, cx| {
+        let z = this.max_timeline_zoom().powf(v);
+        this.set_timeline_zoom(z, cx)
+    });
+
     // ---- transport row
     let controls = div()
-        .h(px(50.))
+        .h(px(47.))
         .flex()
         .items_center()
         .px(px(TRACK_PAD))
@@ -101,7 +112,9 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
             div()
                 .flex_1()
                 .flex()
+                .items_center()
                 .justify_end()
+                .gap(px(18.))
                 .text_size(px(12.5))
                 .text_color(c(TEXT_DIM))
                 .child(
@@ -111,11 +124,32 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
                         .child(div().text_color(c(TEXT)).child(fmt_time(playhead)))
                         .child("/")
                         .child(fmt_time(total)),
-                ),
+                )
+                .when(max_zoom > 1.5, |d| {
+                    let step = |id, i, k: f32| {
+                        round_button(id, i, false).on_click(cx.listener(move |this, _, _, cx| {
+                            let z = this.timeline_zoom() * k;
+                            this.set_timeline_zoom(z, cx)
+                        }))
+                    };
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(step("timeline-out", Icon::ZoomOut, 1.0 / 1.6).tooltip(tip("Show more of the timeline")))
+                            .child(div().w(px(110.)).child(slider(
+                                "timeline-zoom",
+                                zoom.ln() / max_zoom.ln(),
+                                set_zoom,
+                            )))
+                            .child(step("timeline-in", Icon::ZoomIn, 1.6).tooltip(tip("Zoom into the timeline"))),
+                    )
+                }),
         );
 
     // ---- ruler
-    let step = tick_step(dur);
+    let step = tick_step(dur / f64::from(zoom));
     let mut ruler = div()
         .id("ruler")
         .relative()
@@ -129,8 +163,11 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
                 this.drag = Some(TimelineDrag::Playhead);
             }),
         );
-    let mut t = 0.0;
-    while t <= dur + 1e-6 {
+    // Only the ticks around the visible part.
+    let seen = dur / f64::from(zoom);
+    let left = (f64::from(-ed.timeline_scroll.offset().x) / scale.max(1e-6)).max(0.0);
+    let mut t = ((left - seen) / step).floor().max(0.0) * step;
+    while t <= (left + 2.0 * seen).min(dur) + 1e-6 {
         let frac = (t / dur) as f32;
         ruler = ruler.child(
             div()
@@ -178,7 +215,8 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
         let clip_selected = ed.selected_clip == Some(clip_id);
         let speed = format!("{:.2}", clip.speed);
         let speed = speed.trim_end_matches('0').trim_end_matches('.');
-        let label = format!("{:.0}s  {}x", len, speed);
+        let label = format!("{}  {}x", if len < 60.0 { format!("{len:.0}s") } else { fmt_short(len.round()) }, speed);
+        let wide = len * scale > 80.0;
         clips = clips.child(
             div()
                 .absolute()
@@ -221,7 +259,7 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
                         .items_center()
                         .justify_center()
                         .overflow_hidden()
-                        .child(
+                        .when(wide, |d| d.child(
                             div()
                                 .flex()
                                 .items_center()
@@ -231,7 +269,7 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
                                 .text_color(c(0x2b1d05))
                                 .child(icon(Icon::Cursor).size(px(12.)).text_color(c(0x2b1d05)))
                                 .child(label),
-                        ),
+                        )),
                 ),
         );
     }
@@ -337,6 +375,13 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
         .child(zooms)
         .children(layouts)
         .child(playhead_el);
+    let tracks = div()
+        .id("timeline-scroll")
+        .w_full()
+        .flex()
+        .overflow_x_scroll()
+        .track_scroll(&ed.timeline_scroll)
+        .child(div().flex_none().w(relative(zoom)).px(px(TRACK_PAD)).pt(px(3.)).pb(px(14.)).child(tracks));
 
     div()
         .flex_none()
@@ -347,7 +392,7 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
         .border_t_1()
         .border_color(c(PANEL_BORDER))
         .child(controls)
-        .child(div().px(px(TRACK_PAD)).pb(px(14.)).child(tracks))
+        .child(tracks)
 }
 
 pub fn scene_icon(k: SceneKind) -> Icon {
@@ -443,6 +488,8 @@ fn block(
         Track::Zoom => ed.selected_zoom == Some(id),
         Track::Layout => ed.selected_layout == Some(id),
     };
+    // Tiny blocks have no room for a label or handles; zoom in to edit them.
+    let width = (b - a) / dur * f64::from(f32::from(ed.timeline_scroll.bounds().size.width) * ed.timeline_zoom());
     let name = ["zoom", "layout"][(track == Track::Layout) as usize];
     let edge = |left: bool, cx: &mut Context<Editor>| {
         edge_handle((if left { "bs" } else { "be" }, id as usize), left).on_mouse_down(
@@ -487,7 +534,7 @@ fn block(
                     .items_center()
                     .justify_center()
                     .overflow_hidden()
-                    .child(
+                    .when(width > 34.0, |d| d.child(
                         div()
                             .flex()
                             .items_center()
@@ -495,10 +542,9 @@ fn block(
                             .text_size(px(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(icon(i).size(px(13.)).text_color(white(0.95)))
-                            .child(label),
-                    )
-                    .child(edge(true, cx))
-                    .child(edge(false, cx)),
+                            .when(width > 104.0, |d| d.child(label)),
+                    ))
+                    .when(width > 22.0, |d| d.child(edge(true, cx)).child(edge(false, cx))),
             ),
     )
 }
@@ -524,6 +570,7 @@ fn fmt_short(t: f64) -> String {
     if t < 60.0 {
         if t.fract().abs() > 1e-6 { format!("{t:.1}s") } else { format!("{}s", t as u32) }
     } else {
-        format!("{}:{:02}", (t / 60.0) as u32, (t % 60.0) as u32)
+        let (m, s) = ((t / 60.0) as u32, t % 60.0);
+        if t.fract().abs() > 1e-6 { format!("{m}:{s:04.1}") } else { format!("{m}:{:02}", s as u32) }
     }
 }

@@ -1,5 +1,9 @@
 //! macOS-specific window tweaks that GPUI doesn't expose directly.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use block2::RcBlock;
 use objc2::msg_send;
 use objc2::rc::Retained;
@@ -220,6 +224,36 @@ fn open_url(url: &NSURL) {
 /// Running a scripted self-test that saves pictures of our windows.
 pub fn is_self_test() -> bool {
     std::env::var_os("EASYDEMO_SNAPSHOT").is_some()
+}
+
+/// The icon of a running app.
+pub fn app_icon(pid: i32) -> Option<Arc<gpui::Image>> {
+    thread_local! {
+        static ICONS: RefCell<HashMap<i32, Option<Arc<gpui::Image>>>> = RefCell::default();
+    }
+    ICONS.with_borrow_mut(|icons| icons.entry(pid).or_insert_with(|| read_app_icon(pid)).clone())
+}
+
+fn read_app_icon(pid: i32) -> Option<Arc<gpui::Image>> {
+    const PNG: usize = 4;
+    unsafe {
+        let app: Option<Retained<AnyObject>> =
+            msg_send![objc2::class!(NSRunningApplication), runningApplicationWithProcessIdentifier: pid];
+        let image: Option<Retained<AnyObject>> = msg_send![&*app?, icon];
+        let mut size = NSRect::new(Default::default(), objc2_foundation::NSSize::new(256.0, 256.0));
+        let none: *mut AnyObject = std::ptr::null_mut();
+        let cg: *mut objc2_core_graphics::CGImage =
+            msg_send![&*image?, CGImageForProposedRect: &mut size, context: none, hints: none];
+        if cg.is_null() {
+            return None;
+        }
+        let bitmap: Option<Retained<AnyObject>> =
+            msg_send![msg_send![objc2::class!(NSBitmapImageRep), alloc], initWithCGImage: cg];
+        let options = objc2_foundation::NSDictionary::<NSString, AnyObject>::new();
+        let data: Option<Retained<objc2_foundation::NSData>> =
+            msg_send![&*bitmap?, representationUsingType: PNG, properties: &*options];
+        Some(Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, data?.to_vec())))
+    }
 }
 
 /// Reveal a file in Finder.

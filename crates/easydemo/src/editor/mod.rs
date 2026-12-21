@@ -202,6 +202,8 @@ pub struct Editor {
     focus: FocusHandle,
     focused_once: bool,
     audio: easydemo_engine::preview_audio::PreviewAudio,
+    /// The sound drawn on the clips, once it has been read.
+    waveform: Option<Rc<easydemo_engine::waveform::Waveform>>,
 }
 
 pub fn open_editor(dir: PathBuf, cx: &mut App) {
@@ -303,9 +305,34 @@ impl Editor {
             focus: cx.focus_handle(),
             focused_once: false,
             audio: easydemo_engine::preview_audio::PreviewAudio::new(&audio_dir),
+            waveform: None,
         };
         this.load_faces(cx);
+        this.load_waveform(cx);
         this
+    }
+
+    /// Read the sound in the background, to draw it on the clips.
+    fn load_waveform(&mut self, cx: &mut Context<Self>) {
+        let paths = easydemo_core::project::ProjectPaths::new(&self.dir);
+        let rec = self.project.recording.clone();
+        let work = cx.background_executor().spawn(async move {
+            let started = Instant::now();
+            let wave = easydemo_engine::waveform::Waveform::load(&paths, &rec);
+            log::debug!("waveform read in {:.2}s", started.elapsed().as_secs_f32());
+            wave
+        });
+        cx.spawn(async move |this, cx| {
+            let wave = work.await.unwrap_or_else(|e| {
+                log::warn!("waveform: {e:#}");
+                None
+            });
+            let _ = this.update(cx, |this, cx| {
+                this.waveform = wave.map(Rc::new);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn duration(&self) -> f64 {

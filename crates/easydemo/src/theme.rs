@@ -20,6 +20,8 @@ pub fn black(alpha: f32) -> Rgba {
 
 // Recorder (glass) palette
 pub const GLASS_TINT: u32 = 0x24343e;
+/// Covers the window about to be recorded.
+pub const WINDOW_TINT: u32 = 0x1c48b4;
 
 // Editor palette
 pub const EDITOR_BG: u32 = 0x0b0b0d;

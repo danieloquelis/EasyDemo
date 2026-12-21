@@ -1,10 +1,13 @@
 //! Timeline: transport controls, ruler, clip track, zoom track and playhead.
 
+use std::rc::Rc;
+
 use easydemo_core::style::SceneKind;
 use easydemo_core::timeline::{Track, ZoomTarget};
+use easydemo_engine::waveform::Waveform;
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels,
-    StatefulInteractiveElement, Styled, canvas, div, prelude::*, px, relative,
+    PathBuilder, StatefulInteractiveElement, Styled, canvas, div, point, prelude::*, px, relative,
 };
 
 use super::{Editor, TimelineDrag, fmt_time};
@@ -233,6 +236,10 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
                         .bg(ca(CLIP_ORANGE, 0.9))
                         .border_1()
                         .border_color(if clip_selected { white(0.95) } else { ca(0xffd27a, 0.6) })
+                        .children(ed.waveform.clone().map(|w| {
+                            let style = &ed.project.style;
+                            waveform(w, (clip_start, clip_end), style.system_volume, style.mic_volume)
+                        }))
                         .child(edge_handle(("cs", clip_id as usize), true).on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -547,6 +554,61 @@ fn block(
                     .when(width > 22.0, |d| d.child(edge(true, cx)).child(edge(false, cx))),
             ),
     )
+}
+
+/// The sound of a clip, drawn as hills rising from its bottom edge.
+fn waveform(wave: Rc<Waveform>, (from, to): (f64, f64), system: f32, mic: f32) -> impl IntoElement {
+    const STEP: f32 = 2.0;
+    const RADIUS: f32 = 8.0;
+    canvas(
+        |_, _, _| (),
+        move |b, _, window, _| {
+            let (left, width, bottom) = (f32::from(b.left()), f32::from(b.size.width), f32::from(b.bottom()));
+            // Only the part on screen: a zoomed timeline can be very wide.
+            let seen = window.content_mask().bounds.intersect(&b);
+            if width < STEP || seen.size.width <= px(0.) {
+                return;
+            }
+            let first = ((f32::from(seen.left()) - left) / STEP).floor() as i64;
+            let last = ((f32::from(seen.right()) - left) / STEP).ceil() as i64;
+            let per_step = (to - from) * f64::from(STEP / width);
+            let level = |i: i64| {
+                let t = from + i as f64 * per_step;
+                wave.level(t.clamp(from, to), (t + per_step).clamp(from, to), system, mic)
+            };
+            // Follows the clip's rounded corners.
+            let floor = |x: f32| {
+                let d = (RADIUS - x.min(width - x)).clamp(0.0, RADIUS);
+                bottom - (RADIUS - (RADIUS * RADIUS - d * d).sqrt())
+            };
+            let x_of = |i: i64| (i as f32 * STEP).clamp(0.0, width);
+            let room = f32::from(b.size.height) * 0.84;
+            let mut path = PathBuilder::fill();
+            path.move_to(point(px(left + x_of(first)), px(floor(x_of(first)))));
+            let (mut before, mut now) = (level(first - 1), level(first));
+            for i in first..=last {
+                let next = level(i + 1);
+                let h = (before + 2.0 * now + next) / 4.0;
+                let x = x_of(i);
+                path.line_to(point(px(left + x), px(floor(x).min(bottom - h * room))));
+                (before, now) = (now, next);
+            }
+            for i in (first..=last).rev() {
+                let x = x_of(i);
+                if x < RADIUS || x > width - RADIUS || i == last || (x - RADIUS).abs() < STEP {
+                    path.line_to(point(px(left + x), px(floor(x))));
+                }
+            }
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, ca(0xffe6c2, 0.5));
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 fn edge_handle(id: (&'static str, usize), left: bool) -> gpui::Stateful<gpui::Div> {

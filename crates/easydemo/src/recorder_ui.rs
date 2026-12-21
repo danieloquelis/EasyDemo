@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use easydemo_engine::capture::RecordOptions;
+use easydemo_engine::content::WindowInfo;
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, DisplayId, FontWeight, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, PlatformDisplay, Point, Render, StatefulInteractiveElement,
@@ -808,7 +809,7 @@ pub fn hide_overlays(cx: &mut App) {
 pub struct Overlay {
     display_id: u32,
     origin: Point<Pixels>,
-    hover: Option<easydemo_engine::content::WindowInfo>,
+    hover: Option<WindowInfo>,
     drag_start: Option<Point<Pixels>>,
     drag_now: Option<Point<Pixels>>,
     styled: bool,
@@ -862,55 +863,71 @@ fn dim_around(hole: Option<Bounds<Pixels>>, full: gpui::Size<Pixels>, alpha: f32
     }
 }
 
-fn start_card(title: String, subtitle: String, i: Icon) -> impl IntoElement {
+/// Big icon, name, size and the button to start.
+fn start_card(title: String, subtitle: String, i: Icon) -> gpui::Div {
+    let picture = div()
+        .size(px(86.))
+        .rounded(px(22.))
+        .bg(ca(0x1c1c22, 0.92))
+        .border_1()
+        .border_color(white(0.15))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon(i).size(px(44.)).text_color(white(0.95)));
+    let text = card_text(title, subtitle).px(px(16.)).py(px(6.)).rounded(px(12.)).bg(black(0.45));
+    card(picture, text, start_button(None))
+}
+
+/// The same for a window, with the icon of its app. The window behind is tinted, so the text needs no box.
+fn window_card(w: &WindowInfo, scale: f32) -> gpui::Div {
+    let size = format!("{} × {}", (w.frame.2 as f32 * scale) as u32, (w.frame.3 as f32 * scale) as u32);
+    let picture = match platform::app_icon(w.pid) {
+        Some(i) => gpui::img(i).size(px(96.)).into_any_element(),
+        None => icon(Icon::Window).size(px(64.)).text_color(white(0.95)).into_any_element(),
+    };
+    card(picture, card_text(w.app.clone(), size), start_button(Some(w.clone())))
+}
+
+fn card(picture: impl IntoElement, text: gpui::Div, button: impl IntoElement) -> gpui::Div {
+    div().flex_none().flex().flex_col().items_center().gap(px(10.)).child(picture).child(text).child(button)
+}
+
+fn card_text(title: String, subtitle: String) -> gpui::Div {
     div()
         .flex()
         .flex_col()
         .items_center()
+        .whitespace_nowrap()
+        .child(div().text_size(px(28.)).font_weight(FontWeight::BOLD).text_color(white(1.0)).child(title))
+        .child(div().text_size(px(14.)).text_color(white(0.9)).child(subtitle))
+}
+
+/// `window` is selected first, when it is only pointed at so far.
+fn start_button(window: Option<WindowInfo>) -> impl IntoElement {
+    div()
+        .id("start-recording")
+        .mt(px(10.))
+        .flex()
+        .items_center()
         .gap(px(10.))
-        .child(
-            div()
-                .size(px(86.))
-                .rounded(px(22.))
-                .bg(ca(0x1c1c22, 0.92))
-                .border_1()
-                .border_color(white(0.15))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(i).size(px(44.)).text_color(white(0.95))),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .px(px(16.))
-                .py(px(6.))
-                .rounded(px(12.))
-                .bg(black(0.45))
-                .child(div().text_size(px(28.)).font_weight(FontWeight::BOLD).text_color(white(1.0)).child(title))
-                .child(div().text_size(px(14.)).text_color(white(0.85)).child(subtitle)),
-        )
-        .child(
-            div()
-                .id("start-recording")
-                .mt(px(10.))
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .px(px(26.))
-                .py(px(14.))
-                .rounded(px(12.))
-                .bg(c(ACCENT))
-                .hover(|s| s.bg(c(ACCENT_DARK)))
-                .cursor_pointer()
-                .shadow_lg()
-                .child(icon(Icon::Record).size(px(20.)).text_color(white(1.0)))
-                .child(div().text_size(px(17.)).font_weight(FontWeight::MEDIUM).child("Start recording"))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(|_, _, cx| start_recording(cx)),
-        )
+        .px(px(26.))
+        .py(px(14.))
+        .rounded(px(12.))
+        .bg(c(ACCENT))
+        .hover(|s| s.bg(c(ACCENT_DARK)))
+        .cursor_pointer()
+        .shadow_lg()
+        .whitespace_nowrap()
+        .child(icon(Icon::Record).size(px(20.)).text_color(white(1.0)))
+        .child(div().text_size(px(17.)).font_weight(FontWeight::MEDIUM).child("Start recording"))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, _, cx| {
+            if let Some(w) = window.clone() {
+                cx.update_global::<AppState, _>(|s, _| s.selection = Selection::Window(w));
+            }
+            start_recording(cx)
+        })
 }
 
 impl Render for Overlay {
@@ -962,9 +979,8 @@ impl Render for Overlay {
                     origin: self.to_local(w.frame.0, w.frame.1),
                     size: size(px(w.frame.2 as f32), px(w.frame.3 as f32)),
                 });
-                root = root.children(dim_around(hole, full, 0.5));
-                if let (Some(w), Some(h)) = (&sel, hole) {
-                    let scale = window.scale_factor();
+                root = root.children(dim_around(None, full, 0.4));
+                if let (Some(w), Some(h)) = (&target, hole) {
                     root = root.child(
                         div()
                             .absolute()
@@ -972,16 +988,16 @@ impl Render for Overlay {
                             .top(h.origin.y)
                             .w(h.size.width)
                             .h(h.size.height)
+                            .rounded(px(16.))
+                            .bg(ca(WINDOW_TINT, 0.55))
+                            .border_1()
+                            .border_color(ca(ACCENT_SOFT, 0.7))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(start_card(
-                                w.app.clone(),
-                                format!("{} × {}", (w.frame.2 as f32 * scale) as u32, (w.frame.3 as f32 * scale) as u32),
-                                Icon::Window,
-                            )),
+                            .child(window_card(w, window.scale_factor())),
                     );
-                } else if hole.is_none() {
+                } else {
                     root = root.child(
                         div()
                             .absolute()

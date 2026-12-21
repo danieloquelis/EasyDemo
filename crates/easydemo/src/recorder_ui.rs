@@ -1041,8 +1041,13 @@ fn begin(target: easydemo_engine::capture::CaptureTarget, cx: &mut App) {
         hide_desktop_icons: s.settings.hide_desktop_icons,
         project_dir: s.new_project_dir(&label),
     };
-    if let Selection::Window(w) = &s.selection {
-        platform::activate_app(w.pid);
+    // macOS draws inactive windows gray, so give the focus back to the app being recorded.
+    let pid = match &s.selection {
+        Selection::Window(w) => Some(w.pid),
+        _ => s.frontmost_in(&target).map(|w| w.pid),
+    };
+    if let Some(pid) = pid {
+        platform::activate_app(pid);
     }
     let hide_dock = s.settings.hide_dock_icon;
     let highlight = s.settings.highlight_area;

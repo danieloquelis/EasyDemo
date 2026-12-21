@@ -110,6 +110,10 @@ impl AppState {
                 if let Ok(app) = std::env::var("EASYDEMO_ONLY_APP") {
                     c.windows.retain(|w| w.app == app);
                 }
+                // Same guard by title, for apps with several windows (a browser, for example).
+                if let Ok(title) = std::env::var("EASYDEMO_ONLY_TITLE") {
+                    c.windows.retain(|w| w.title.contains(&title));
+                }
                 self.content = c;
                 self.permission_error = None;
             }
@@ -117,6 +121,19 @@ impl AppState {
         }
         self.mics = list_microphones();
         self.cameras = list_cameras();
+    }
+
+    /// The window in front at the middle of an area, or the first one on a display.
+    pub fn frontmost_in(&self, target: &CaptureTarget) -> Option<&WindowInfo> {
+        let inside = |r: (f64, f64, f64, f64), x: f64, y: f64| x >= r.0 && y >= r.1 && x < r.0 + r.2 && y < r.1 + r.3;
+        // `windows` is sorted front to back.
+        self.content.windows.iter().find(|w| match target {
+            CaptureTarget::Window { window_id } => w.id == *window_id,
+            CaptureTarget::Area { x, y, width, height, .. } => inside(w.frame, x + width / 2.0, y + height / 2.0),
+            CaptureTarget::Display { display_id } => self.content.displays.iter().any(|d| {
+                d.id == *display_id && inside(d.frame, w.frame.0 + w.frame.2 / 2.0, w.frame.1 + w.frame.3 / 2.0)
+            }),
+        })
     }
 
     pub fn audio_apps(&self) -> Vec<AppInfo> {

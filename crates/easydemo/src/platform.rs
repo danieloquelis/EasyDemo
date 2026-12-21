@@ -287,6 +287,15 @@ fn read_app_icon(pid: i32) -> Option<Arc<gpui::Image>> {
     }
 }
 
+/// The path in a `file://` address.
+pub fn path_from_url(url: &str) -> Option<std::path::PathBuf> {
+    let url = NSURL::URLWithString(&NSString::from_str(url))?;
+    if !url.isFileURL() {
+        return None;
+    }
+    url.path().map(|p| p.to_string().into())
+}
+
 /// Reveal a file in Finder.
 pub fn reveal_in_finder(path: &std::path::Path) {
     if is_self_test() {
@@ -368,13 +377,16 @@ pub fn ask_where_to_save(name: &str, done: impl Fn(Option<std::path::PathBuf>) +
     }
 }
 
-/// Ask for a project folder. `done` runs on the main thread.
-pub fn ask_for_folder(start: &std::path::Path, done: impl Fn(Option<std::path::PathBuf>) + 'static) {
+/// Ask for a project. `done` runs on the main thread.
+pub fn ask_for_project(start: &std::path::Path, done: impl Fn(Option<std::path::PathBuf>) + 'static) {
     unsafe {
         let panel: *mut AnyObject = msg_send![objc2::class!(NSOpenPanel), openPanel];
         let Some(panel) = Retained::retain(panel) else { return done(None) };
-        let _: () = msg_send![&*panel, setCanChooseFiles: Bool::NO];
-        let _: () = msg_send![&*panel, setCanChooseDirectories: Bool::YES];
+        // Projects are packages: folders that count as one file.
+        let _: () = msg_send![&*panel, setCanChooseFiles: Bool::YES];
+        let _: () = msg_send![&*panel, setCanChooseDirectories: Bool::NO];
+        let types = NSArray::from_retained_slice(&[NSString::from_str(easydemo_core::project::PROJECT_EXT)]);
+        let _: () = msg_send![&*panel, setAllowedFileTypes: &*types];
         let _: () = msg_send![&*panel, setDirectoryURL: &*file_url(start)];
         let _: () = msg_send![&*panel, setPrompt: &*NSString::from_str("Open")];
         let _: () = msg_send![&*panel, setMessage: &*NSString::from_str("Choose an EasyDemo project")];

@@ -48,6 +48,7 @@ struct Shown {
 
 thread_local! {
     static APP: OnceCell<AsyncApp> = const { OnceCell::new() };
+    static WAITING: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
     static SHOWN: RefCell<Shown> = RefCell::default();
     static ITEM: OnceCell<(Retained<AnyObject>, Retained<Target>)> = const { OnceCell::new() };
 }
@@ -118,7 +119,7 @@ pub fn run(cmd: Command, cx: &mut App) {
         C::Projects => recorder_ui::open_bar_menu(PopoverKind::Library, cx),
         C::Open => {
             let app = cx.to_async();
-            platform::ask_for_folder(&s.settings.library_dir(), move |dir| {
+            platform::ask_for_project(&s.settings.library_dir(), move |dir| {
                 let Some(dir) = dir else { return };
                 app.spawn(async move |cx| {
                     let _ = cx.update(|cx| open_project(dir, cx));
@@ -136,12 +137,39 @@ pub fn run(cmd: Command, cx: &mut App) {
 
 fn open_project(dir: PathBuf, cx: &mut App) {
     if easydemo_core::project::Project::load(&dir).is_err() {
-        recorder_ui::show_notice("That folder isn't an EasyDemo project.", None, cx);
+        recorder_ui::show_notice("This isn't a complete EasyDemo project.", None, cx);
         return;
     }
     recorder_ui::close_bar(cx);
     crate::editor::open_editor(dir, cx);
     cx.activate(true);
+}
+
+/// Projects opened from Finder. They can arrive before the app is ready.
+pub fn open_urls(urls: Vec<String>) {
+    WAITING.with(|w| w.borrow_mut().extend(urls.iter().filter_map(|u| platform::path_from_url(u))));
+    dispatch2::DispatchQueue::main().exec_async(|| {
+        APP.with(|a| {
+            if let Some(app) = a.get() {
+                let _ = app.update(open_waiting);
+            }
+        });
+    });
+}
+
+/// Open the projects chosen in Finder. False when there are none.
+pub fn open_waiting(cx: &mut App) -> bool {
+    let dirs = WAITING.with(|w| std::mem::take(&mut *w.borrow_mut()));
+    let any = !dirs.is_empty();
+    let s = cx.global::<AppState>();
+    if any && (s.recording.is_some() || s.windows.countdown.is_some()) {
+        recorder_ui::show_notice("Stop the recording first, then open the project.", None, cx);
+        return true;
+    }
+    for dir in dirs {
+        open_project(dir, cx);
+    }
+    any
 }
 
 /// Add the icon to the menu bar.

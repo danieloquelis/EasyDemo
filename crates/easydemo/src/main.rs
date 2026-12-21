@@ -44,6 +44,7 @@ fn run_app() {
             recorder_ui::open_bar(cx);
         }
     });
+    app.on_open_urls(menubar::open_urls);
     app.run(|cx: &mut App| {
         cx.set_global(AppState::new());
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -108,6 +109,8 @@ fn run_app() {
                 let first = s.split(';').next().unwrap_or(s);
                 editor::open_editor(first.trim_start_matches("editor:").into(), cx)
             }
+            // Started by opening a project in Finder.
+            None if menubar::open_waiting(cx) => {}
             _ => {
                 recorder_ui::open_bar(cx);
                 if scene.is_none() {

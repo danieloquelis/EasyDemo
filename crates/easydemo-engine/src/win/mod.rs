@@ -5,6 +5,7 @@ pub mod caption;
 pub mod capture;
 pub mod content;
 pub mod cursor;
+pub mod desktop;
 pub mod gpu;
 pub mod pcm;
 pub mod player;

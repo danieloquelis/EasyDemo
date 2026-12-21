@@ -55,6 +55,8 @@ pub struct Recorder {
     started: Instant,
     /// The display would otherwise go dark while someone only talks.
     _awake: crate::util::KeepAwake,
+    /// Shown again when the recording ends.
+    _icons: Option<super::desktop::HiddenIcons>,
 }
 
 fn rect(r: windows::Win32::Foundation::RECT) -> Rect {
@@ -124,9 +126,9 @@ impl Recorder {
                 (super::wgc::display_item(*display_id)?, src, Rect::new(*x, *y, *width, *height), offset, 0.0)
             }
         };
-        if opts.hide_desktop_icons {
-            log::info!("hiding desktop icons isn't done on Windows yet");
-        }
+        // A window recording shows no desktop.
+        let hide = opts.hide_desktop_icons && !matches!(source, CaptureSource::Window { .. });
+        let icons = hide.then(super::desktop::HiddenIcons::new);
         let even = |v: f64| ((v.round() as u32) + 1) & !1;
         let (width, height) = (even(region.width), even(region.height));
 
@@ -292,6 +294,7 @@ impl Recorder {
             corner_px: corner,
             started: Instant::now(),
             _awake: crate::util::KeepAwake::new("Recording the screen", true),
+            _icons: icons,
         })
     }
 

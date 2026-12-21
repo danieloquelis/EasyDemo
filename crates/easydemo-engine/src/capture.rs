@@ -6,6 +6,8 @@ use easydemo_core::cursor::{CursorSample, CursorShape, CursorTrack};
 use easydemo_core::project::{Project, ProjectPaths, RecordingMeta};
 
 pub use crate::sys::capture::Recorder;
+#[cfg(target_os = "windows")]
+pub use crate::sys::desktop::show_icons_left_hidden;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CaptureTarget {

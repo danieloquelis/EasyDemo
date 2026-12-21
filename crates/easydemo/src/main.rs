@@ -62,6 +62,8 @@ fn main() {
 }
 
 fn run_app() {
+    #[cfg(target_os = "windows")]
+    easydemo_engine::capture::show_icons_left_hidden();
     let app = gpui_platform::application().with_assets(icons::Assets).with_quit_mode(gpui::QuitMode::Explicit);
     // Starting the app again, for example with the Dock icon, brings the record bar back.
     app.on_reopen(menubar::reopen);

@@ -36,8 +36,25 @@ objc2-core-text = "0.3.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-numerics = "0.3"
+windows-core = "0.62"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_HiDpi",
+    "Win32_System_WinRT_Graphics_Capture",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_Storage_FileSystem",
+    "Win32_Media_Audio",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dwm",
+    "Win32_Devices_FunctionDiscovery",
+    "Graphics_DirectX_Direct3D11",
+    "Graphics_Capture",
+    "Foundation",
     "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Direct3D_Fxc",

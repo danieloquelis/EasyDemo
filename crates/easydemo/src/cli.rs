@@ -31,6 +31,17 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
             println!("microphone: {:?}", microphone_permission());
             Ok(())
         }
+        // Needs the app bundle: open -n -W EasyDemo.app --args transcribe DIR [LANG]
+        "transcribe" => {
+            use easydemo_engine::transcribe as t;
+            let dir = rest.first().ok_or_else(|| anyhow::anyhow!("transcribe DIR [LANG]"))?;
+            println!("languages: {:?}", t::languages());
+            anyhow::ensure!(t::request_permission(), "no permission for speech recognition");
+            let lang = rest.get(1).cloned().or_else(|| t::default_language(&t::languages())).unwrap_or_default();
+            let words = t::transcribe(&easydemo_core::ProjectPaths::new(dir), &lang, |_| true)?;
+            println!("{lang}: {}", serde_json::to_string(&words)?);
+            Ok(())
+        }
         "testpattern" => {
             crate::testpattern::run(flag(rest, "--seconds").unwrap_or("30").parse().unwrap_or(30.0), flag(rest, "--log").map(Into::into));
             Ok(())

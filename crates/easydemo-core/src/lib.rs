@@ -1,6 +1,7 @@
 //! Platform-independent EasyDemo model and motion math.
 
 pub mod camera;
+pub mod captions;
 pub mod cursor;
 pub mod layout;
 pub mod project;

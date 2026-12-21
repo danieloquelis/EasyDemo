@@ -1,19 +1,22 @@
 //! Ties a project to its media and renders composed frames at arbitrary times.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::Context as _;
 use easydemo_core::camera::CameraTrack;
+use easydemo_core::captions::{Cue, Transcript, cue_at};
 use easydemo_core::cursor::{CursorTrack, SmoothedCursor};
 use easydemo_core::layout::{OutputLayout, output_layout};
 use easydemo_core::project::{Project, ProjectPaths};
 use easydemo_core::speech::Speech;
 use easydemo_core::style::{SceneKind, ScreenMotion};
-use easydemo_core::timeline::SceneMix;
+use easydemo_core::timeline::{Clip, SceneMix};
 use objc2_core_video::{CVPixelBuffer, CVPixelBufferGetHeight, CVPixelBufferGetWidth};
 
 use crate::media::reader::{Frame, FrameCursor};
 use crate::media::pcm::{CHANNELS, SAMPLE_RATE};
+use crate::render::caption::Caption;
 use crate::render::{FrameInputs, Renderer};
 use crate::vision::{FaceTrack, MaskedFrame, PersonWorker};
 
@@ -22,6 +25,14 @@ const EXPOSURE: f64 = 1.0 / 30.0;
 
 /// How far the cutout may trail during playback, in seconds.
 const MAX_LAG: f64 = 0.12;
+
+/// Captions grouped for one length, cut and transcript.
+struct Cues {
+    max_chars: usize,
+    clips: Vec<Clip>,
+    transcript: Arc<Transcript>,
+    list: Arc<Vec<Cue>>,
+}
 
 pub struct Composer {
     pub project: Project,
@@ -39,6 +50,7 @@ pub struct Composer {
     cam_size: Option<(u32, u32)>,
     faces: Option<FaceTrack>,
     speech: Option<Speech>,
+    cues: Option<Cues>,
 }
 
 unsafe impl Send for Composer {}
@@ -70,6 +82,7 @@ impl Composer {
             live: false,
             faces: None,
             speech: None,
+            cues: None,
         };
         c.refresh_tracks();
         Ok(c)
@@ -118,6 +131,36 @@ impl Composer {
         let plain = easydemo_core::style::CameraStyle { mirror: false, ..Default::default() };
         let mut v = self.renderer.camera_thumbs(&frame.buffer, &plain, &[None], [0.0, 0.0, 1.0, 1.0], w, h)?;
         v.pop().context("no picture")
+    }
+
+    /// The captions as shown with `layout`.
+    pub fn cues(&mut self, layout: &OutputLayout) -> Arc<Vec<Cue>> {
+        let Some(t) = self.project.transcript.clone() else { return Arc::default() };
+        let max_chars = self.project.style.captions.max_chars(layout.width as f32, layout.scale);
+        let tl = &self.project.timeline;
+        if let Some(c) = &self.cues {
+            if c.max_chars == max_chars && Arc::ptr_eq(&c.transcript, &t) && c.clips == tl.clips {
+                return c.list.clone();
+            }
+        }
+        let list = Arc::new(t.cues(max_chars, |w| tl.to_output((w.start + w.end) / 2.0).is_some()));
+        self.cues = Some(Cues { max_chars, clips: tl.clips.clone(), transcript: t, list: list.clone() });
+        list
+    }
+
+    fn caption_at(&mut self, s: f64, layout: &OutputLayout) -> Option<Caption> {
+        if !self.project.style.captions.visible {
+            return None;
+        }
+        let t = self.project.transcript.clone()?;
+        let cues = self.cues(layout);
+        let (cue, spoken) = cue_at(&cues, &t, s)?;
+        Some(Caption { words: t.words[cue.first..cue.last].iter().map(|w| w.text.clone()).collect(), spoken: spoken - 1 })
+    }
+
+    /// Where the last rendered frame shows a caption, in output pixels.
+    pub fn caption_rect(&self) -> Option<easydemo_core::layout::RectF> {
+        self.renderer.caption_rect
     }
 
     pub fn has_camera(&self) -> bool {
@@ -232,6 +275,7 @@ impl Composer {
         let camera_visibility = self.camera_visibility(s);
         let earlier = (s - EXPOSURE * style.motion_blur.clamp(0.0, 1.0) as f64).max(0.0);
         let frame = self.screen.frame_at(s)?.context("no video frame")?.clone();
+        let caption = self.caption_at(s, &layout);
         let inputs = FrameInputs {
             screen: &frame.buffer,
             camera: cam_frame.as_ref().map(|f| &*f.buffer),
@@ -245,6 +289,7 @@ impl Composer {
             before: self.camera_track.at(earlier),
             cursor,
             cursor_before: self.cursor.position(earlier),
+            caption,
         };
         if yuv { self.renderer.render_yuv(&inputs, target) } else { self.renderer.render(&inputs, target) }
     }

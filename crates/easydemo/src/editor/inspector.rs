@@ -10,7 +10,7 @@ use gpui::{
     prelude::*, px, relative,
 };
 
-use super::{Editor, Tab, camera_ui};
+use super::{Editor, Tab, camera_ui, captions_ui};
 use crate::icons::{Icon, icon};
 use crate::theme::*;
 use crate::widgets::{divider, labeled_slider, section_label, segmented, switch, tip};
@@ -44,7 +44,7 @@ fn core_to_gpui(c: CoreRgba) -> gpui::Rgba {
     gpui::Rgba { r: c.0[0], g: c.0[1], b: c.0[2], a: c.0[3] }
 }
 
-fn swatch(id: impl Into<gpui::ElementId>, selected: bool) -> gpui::Stateful<gpui::Div> {
+pub fn swatch(id: impl Into<gpui::ElementId>, selected: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id.into())
         .h(px(52.))
@@ -100,6 +100,7 @@ pub fn rail(ed: &Editor, cx: &mut Context<Editor>) -> impl IntoElement + use<> {
         ("rail-cursor", Icon::Cursor, Tab::Cursor, "Cursor"),
         ("rail-layout", Icon::CameraLayout, Tab::Layout, "Camera layout"),
         ("rail-camera", Icon::PersonFrame, Tab::Camera, "Camera"),
+        ("rail-captions", Icon::Captions, Tab::Captions, "Captions"),
         ("rail-audio", Icon::Speaker, Tab::Audio, "Audio"),
         ("rail-motion", Icon::Motion, Tab::Animation, "Animation"),
     ];
@@ -137,6 +138,7 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
             Tab::Camera => camera_ui::camera_panel(ed, cx),
             Tab::Animation => camera_ui::animation_panel(ed, cx),
             Tab::Audio => audio_panel(ed, cx),
+            Tab::Captions => captions_ui::panel(ed, cx),
         }
     };
     let title = (!ed.has_selection()).then(|| match ed.tab {
@@ -145,6 +147,7 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
         Tab::Layout => "Camera layout",
         Tab::Camera => "Camera",
         Tab::Audio => "Audio",
+        Tab::Captions => "Captions",
         Tab::Animation => "Animation",
     });
     div()

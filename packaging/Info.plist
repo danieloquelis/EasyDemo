@@ -32,6 +32,8 @@
     <string>EasyDemo records your microphone so you can narrate your recordings.</string>
     <key>NSScreenCaptureUsageDescription</key>
     <string>EasyDemo records the display, window or area you choose.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>EasyDemo turns what you say in a recording into captions. This happens on your Mac.</string>
     <key>NSAudioCaptureUsageDescription</key>
     <string>EasyDemo records sound from your apps along with the screen.</string>
 </dict>

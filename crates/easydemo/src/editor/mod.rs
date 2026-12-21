@@ -1,6 +1,7 @@
 //! Editor window: preview, inspector, timeline and export.
 
 mod camera_ui;
+mod captions_ui;
 mod export_sheet;
 mod inspector;
 mod timeline_view;
@@ -8,8 +9,10 @@ mod timeline_view;
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use easydemo_core::captions::Transcript;
 use easydemo_core::project::Project;
 use easydemo_core::style::{AspectRatio, EditStyle, SceneKind};
 use easydemo_core::timeline::{SCENE_SECONDS, Timeline, Track};
@@ -67,6 +70,7 @@ pub fn debug_action(cmd: &str, cx: &mut App) {
                     "camera" => Tab::Camera,
                     "animation" => Tab::Animation,
                     "audio" => Tab::Audio,
+                    "captions" => Tab::Captions,
                     _ => Tab::Background,
                 }
             }
@@ -81,6 +85,7 @@ pub fn debug_action(cmd: &str, cx: &mut App) {
                 this.add_layout_at(s, k, cx)
             }
             "timeline-zoom" => this.set_timeline_zoom(arg.parse().unwrap_or(1.0), cx),
+            "captions" => this.make_captions(cx),
             "crop-open" => this.camera_ui.screen_crop = true,
             "split" => this.split_at_playhead(cx),
             "select-clip" => {
@@ -115,6 +120,7 @@ pub enum Tab {
     /// The camera picture itself.
     Camera,
     Audio,
+    Captions,
     Animation,
 }
 
@@ -154,13 +160,16 @@ pub enum TimelineDrag {
     ClipEnd { id: u64, orig: f64, anchor: f64 },
 }
 
+/// What undo brings back.
+type Snapshot = (EditStyle, Timeline, Option<Arc<Transcript>>);
+
 pub struct Editor {
     pub dir: PathBuf,
     pub project: Project,
     composer: Option<Composer>,
     pub error: Option<String>,
-    undo: Vec<(EditStyle, Timeline)>,
-    redo: Vec<(EditStyle, Timeline)>,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
     last_edit: Option<(Instant, &'static str)>,
     save_scheduled: bool,
     /// Playhead in output seconds.
@@ -188,6 +197,7 @@ pub struct Editor {
     pub timeline_scroll: gpui::ScrollHandle,
     pub manual_dot_bounds: Rc<Cell<Bounds<Pixels>>>,
     camera_ui: camera_ui::CameraUi,
+    captions: captions_ui::CaptionsUi,
     menu: Option<Menu>,
     focus: FocusHandle,
     focused_once: bool,
@@ -288,6 +298,7 @@ impl Editor {
             timeline_scroll: gpui::ScrollHandle::new(),
             manual_dot_bounds: Rc::new(Cell::new(Bounds::default())),
             camera_ui: Default::default(),
+            captions: Default::default(),
             menu: None,
             focus: cx.focus_handle(),
             focused_once: false,
@@ -365,7 +376,7 @@ impl Editor {
         let coalesce = matches!(self.last_edit, Some((t, k)) if k == key
             && (now - t < Duration::from_millis(600) || self.drag.is_some() || self.camera_ui.drag.is_some()));
         if !coalesce {
-            self.undo.push((self.project.style.clone(), self.project.timeline.clone()));
+            self.undo.push(self.snapshot());
             if self.undo.len() > 200 {
                 self.undo.remove(0);
             }
@@ -375,6 +386,17 @@ impl Editor {
         f(&mut self.project);
         self.project.timeline.normalize_zooms();
         self.project.timeline.normalize_layouts();
+        self.after_change(cx);
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        (self.project.style.clone(), self.project.timeline.clone(), self.project.transcript.clone())
+    }
+
+    fn restore(&mut self, s: Snapshot, cx: &mut Context<Self>) {
+        (self.project.style, self.project.timeline, self.project.transcript) = s;
+        self.captions.stop_editing();
+        self.last_edit = None;
         self.after_change(cx);
     }
 
@@ -408,18 +430,16 @@ impl Editor {
     }
 
     pub fn undo(&mut self, cx: &mut Context<Self>) {
-        if let Some((style, tl)) = self.undo.pop() {
-            self.redo.push((std::mem::replace(&mut self.project.style, style), std::mem::replace(&mut self.project.timeline, tl)));
-            self.last_edit = None;
-            self.after_change(cx);
+        if let Some(s) = self.undo.pop() {
+            self.redo.push(self.snapshot());
+            self.restore(s, cx);
         }
     }
 
     pub fn redo(&mut self, cx: &mut Context<Self>) {
-        if let Some((style, tl)) = self.redo.pop() {
-            self.undo.push((std::mem::replace(&mut self.project.style, style), std::mem::replace(&mut self.project.timeline, tl)));
-            self.last_edit = None;
-            self.after_change(cx);
+        if let Some(s) = self.redo.pop() {
+            self.undo.push(self.snapshot());
+            self.restore(s, cx);
         }
     }
 
@@ -639,6 +659,9 @@ impl Editor {
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.captions.is_typing(window, cx) {
+            return; // the letters belong to the text field
+        }
         let k = &ev.keystroke;
         let cmd = k.modifiers.platform;
         match k.key.as_str() {

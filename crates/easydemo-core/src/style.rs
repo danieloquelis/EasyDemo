@@ -342,6 +342,77 @@ impl Default for CursorStyle {
     }
 }
 
+/// How many words a caption shows at once.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptionLength {
+    /// A few words.
+    Short,
+    /// One line.
+    #[default]
+    Line,
+    /// Up to two lines.
+    TwoLines,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptionLook {
+    /// On a dark box.
+    #[default]
+    Box,
+    /// Only the text, with a shadow.
+    Shadow,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CaptionStyle {
+    pub visible: bool,
+    /// Text height in output pixels at 1080p reference height.
+    pub size: f32,
+    /// Center of the text, 0 left to 1 right.
+    pub x: f32,
+    /// 0 at the top edge, 1 at the bottom edge.
+    pub y: f32,
+    pub length: CaptionLength,
+    pub look: CaptionLook,
+    /// Color the word being spoken.
+    pub highlight: bool,
+    pub highlight_color: Rgba,
+}
+
+impl Default for CaptionStyle {
+    fn default() -> Self {
+        Self {
+            visible: true,
+            size: 38.0,
+            x: 0.5,
+            y: 1.0,
+            length: CaptionLength::default(),
+            look: CaptionLook::default(),
+            highlight: true,
+            highlight_color: Rgba::hex(0xFFB054),
+        }
+    }
+}
+
+/// Widest caption, relative to the frame.
+pub const CAPTION_WIDTH: f32 = 0.86;
+
+impl CaptionStyle {
+    /// Longest caption for a frame `width` output pixels wide, `scale` output pixels per reference pixel.
+    pub fn max_chars(&self, width: f32, scale: f32) -> usize {
+        // Letters are about half as wide as the text is high.
+        let line = (width * CAPTION_WIDTH / (self.size * scale * 0.54)).round().max(8.0) as usize;
+        match self.length {
+            CaptionLength::Short => line.min(18),
+            CaptionLength::Line => line.min(42),
+            CaptionLength::TwoLines => (line * 2).min(80),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct EditStyle {
@@ -364,6 +435,7 @@ pub struct EditStyle {
     pub screen_motion: ScreenMotion,
     /// Used part of the recording: left, top, right, bottom in 0..1.
     pub screen_crop: [f32; 4],
+    pub captions: CaptionStyle,
     pub system_volume: f32,
     pub mic_volume: f32,
 }
@@ -383,6 +455,7 @@ impl Default for EditStyle {
             motion_blur: 0.35,
             screen_motion: ScreenMotion::default(),
             screen_crop: [0.0, 0.0, 1.0, 1.0],
+            captions: CaptionStyle::default(),
             system_volume: 1.0,
             mic_volume: 1.0,
         }

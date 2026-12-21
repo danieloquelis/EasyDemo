@@ -58,6 +58,51 @@ impl Speech {
     }
 }
 
+/// Parts of a recording with speech, for a recognizer: split at pauses, none longer than `max` seconds.
+/// `pcm` is mono.
+pub fn passages(pcm: &[f32], rate: f64, max: f64) -> Vec<(f64, f64)> {
+    const PAD: f64 = 0.3;
+    const GAP: f64 = 0.7;
+    let hop = (rate / RATE) as usize;
+    let db: Vec<f32> =
+        pcm.chunks(hop.max(1)).map(|c| 10.0 * (c.iter().map(|s| s * s).sum::<f32>() / c.len() as f32 + 1e-10).log10()).collect();
+    if db.is_empty() {
+        return Vec::new();
+    }
+    let mut sorted = db.clone();
+    sorted.sort_by(f32::total_cmp);
+    let threshold = (sorted[sorted.len() / 10] + 10.0).clamp(-62.0, -34.0);
+    let len = db.len() as f64 / RATE;
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for i in (0..db.len()).filter(|i| (0..3).all(|k| db.get(i + k).is_some_and(|d| *d > threshold))) {
+        let t = i as f64 / RATE;
+        match out.last_mut() {
+            Some(p) if t - p.1 <= GAP => p.1 = t + 3.0 / RATE,
+            _ => out.push((t, t + 3.0 / RATE)),
+        }
+    }
+    // Cut long passages where it is quietest.
+    let mut cut = Vec::new();
+    for (mut a, b) in out {
+        while b - a > max {
+            let (lo, hi) = (((a + max * 0.6) * RATE) as usize, ((a + max) * RATE) as usize);
+            let loud = |i: usize| db[i.saturating_sub(4)..(i + 5).min(db.len())].iter().sum::<f32>();
+            let q = (lo..hi.min(db.len())).min_by(|x, y| loud(*x).total_cmp(&loud(*y))).unwrap_or(hi) as f64 / RATE;
+            cut.push((a, q));
+            a = q;
+        }
+        cut.push((a, b));
+    }
+    // A little room around each, without overlapping.
+    let raw = cut.clone();
+    for (i, p) in cut.iter_mut().enumerate() {
+        let before = if i > 0 { (raw[i - 1].1 + raw[i].0) / 2.0 } else { 0.0 };
+        let after = raw.get(i + 1).map_or(len, |n| (raw[i].1 + n.0) / 2.0);
+        *p = ((p.0 - PAD).max(before), (p.1 + PAD).min(after));
+    }
+    cut
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,5 +127,24 @@ mod tests {
     #[test]
     fn no_audio_keeps_the_camera() {
         assert_eq!(Speech::new(&[], 2, 48000.0).visibility(1.0), 1.0);
+    }
+
+    #[test]
+    fn passages_cover_speech_in_short_parts() {
+        let sr = 8000.0;
+        // Talking from 2 to 6 s and from 10 to 80 s, with a tiny pause at 45 s.
+        let pcm: Vec<f32> = (0..(90.0 * sr) as usize)
+            .map(|i| {
+                let t = i as f64 / sr;
+                let on = (2.0..6.0).contains(&t) || ((10.0..80.0).contains(&t) && !(45.0..45.3).contains(&t));
+                (if on { 0.1 } else { 0.001 } * (t * 1400.0).sin()) as f32
+            })
+            .collect();
+        let p = passages(&pcm, sr, 40.0);
+        assert_eq!(p.len(), 3, "{p:?}");
+        assert!((p[0].0 - 1.7).abs() < 0.1 && (p[0].1 - 6.3).abs() < 0.1);
+        assert!((p[1].1 - 45.1).abs() < 0.4 && p[1].1 <= p[2].0, "{p:?}");
+        assert!((p[2].1 - 80.3).abs() < 0.1);
+        assert!(passages(&[], sr, 40.0).is_empty());
     }
 }

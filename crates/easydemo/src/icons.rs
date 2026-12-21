@@ -59,6 +59,7 @@ pub enum Icon {
     PersonCut,
     PersonFull,
     PersonOff,
+    Captions,
 }
 
 impl Icon {
@@ -117,6 +118,7 @@ impl Icon {
             Icon::PersonCut => r##"<path d="M4 6h.01M8 4h.01M16 4h.01M20 6h.01M4 10h.01M20 10h.01M4 14h.01M20 14h.01M12 4h.01" stroke-width="2"/><circle cx="12" cy="10.500" r="2.600" fill="#fff"/><path d="M6 20a6 5 0 0 1 12 0z" fill="#fff"/>"##,
             Icon::PersonFull => r##"<rect x="2.500" y="4.500" width="19" height="15" rx="2.500"/><circle cx="12" cy="10.500" r="2" fill="#fff"/><path d="M7.500 17a4.500 3.500 0 0 1 9 0z" fill="#fff"/>"##,
             Icon::PersonOff => r##"<circle cx="12" cy="8" r="3.500"/><path d="M5 20a7 6 0 0 1 14 0M3 3l18 18"/>"##,
+            Icon::Captions => r##"<rect x="2.500" y="4.500" width="19" height="15" rx="3"/><path d="M6.500 11.500h5M14.500 11.500h3M6.500 15.500h2.500M12 15.500h5.500"/>"##,
             Icon::Motion => r##"<circle cx="5.500" cy="5.500" r="2"/><circle cx="18.500" cy="18.500" r="2"/><path d="M7.500 5.500h5a4 4 0 0 1 1 7.800l-3 1a2.200 2.200 0 0 0 .6 4.200h5.400"/>"##,
             Icon::Speed => r##"<path d="M3 7h6M2 12h5M3 17h6"/><path d="M10.500 4.500v13l3.500-3.200 2.200 4.700 2.200-1-2.200-4.700h4.600z" fill="#fff"/>"##,
         }
@@ -129,7 +131,7 @@ impl Icon {
         Icon::Play, Icon::Restart, Icon::Trash, Icon::Scissors, Icon::ZoomIn, Icon::ZoomOut, Icon::Cursor,
         Icon::Image, Icon::Undo, Icon::Redo, Icon::Export, Icon::Sparkles, Icon::Background, Icon::Speaker,
         Icon::Plus, Icon::SkipBack, Icon::SkipForward, Icon::Crop, Icon::Layout, Icon::Star, Icon::Shuffle,
-        Icon::Target, Icon::Wand, Icon::CameraLayout, Icon::PersonFrame, Icon::Motion, Icon::Speed, Icon::SplitView, Icon::PersonCut, Icon::PersonFull, Icon::PersonOff,
+        Icon::Target, Icon::Wand, Icon::CameraLayout, Icon::PersonFrame, Icon::Motion, Icon::Speed, Icon::SplitView, Icon::PersonCut, Icon::PersonFull, Icon::PersonOff, Icon::Captions,
     ];
 }
 

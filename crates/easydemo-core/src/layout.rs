@@ -2,7 +2,7 @@
 //!
 //! The renderer and the editor's drag handles share this code, so what you grab is what you see.
 
-use crate::style::{CameraStyle, EditStyle, SceneKind, SplitRatio};
+use crate::style::{CameraStyle, CaptionStyle, EditStyle, SceneKind, SplitRatio};
 
 /// x, y, w, h in output pixels.
 pub type RectF = (f32, f32, f32, f32);
@@ -40,6 +40,21 @@ pub const SQUIRCLE_VS_ARC: f32 = 1.5;
 const SPLIT_CAMERA_ASPECT: f64 = 9.0 / 16.0;
 /// Distance of the overlay from the frame edge, relative to the shorter side.
 const CAMERA_MARGIN: f32 = 0.035;
+const CAPTION_MARGIN: f32 = 0.04;
+
+/// Where a caption of `size` goes in a `w`×`h` frame.
+pub fn caption_rect(style: &CaptionStyle, w: f32, h: f32, size: (f32, f32)) -> RectF {
+    let m = w.min(h) * CAPTION_MARGIN;
+    let x = (style.x * w - size.0 / 2.0).min(w - m - size.0).max(m.min((w - size.0) / 2.0));
+    (x, m + style.y * (h - size.1 - 2.0 * m).max(0.0), size.0, size.1)
+}
+
+/// The position settings that put a caption's top-left corner at `x`, `y`, inside the frame.
+pub fn caption_position(w: f32, h: f32, size: (f32, f32), x: f32, y: f32) -> (f32, f32) {
+    let m = w.min(h) * CAPTION_MARGIN;
+    let free = (h - size.1 - 2.0 * m).max(1.0);
+    (((x + size.0 / 2.0) / w).clamp(0.0, 1.0), ((y - m) / free).clamp(0.0, 1.0))
+}
 
 fn fit(aspect: f64, x: f64, y: f64, w: f64, h: f64) -> RectF {
     let (fw, fh) = if w / h > aspect { (h * aspect, h) } else { (w, w / aspect) };
@@ -318,6 +333,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn captions_stay_in_the_frame_and_move_freely() {
+        let mut st = CaptionStyle::default();
+        let r = caption_rect(&st, 1920.0, 1080.0, (600.0, 60.0));
+        assert!((r.0 - 660.0).abs() < 0.01 && (r.1 + r.3 - (1080.0 - 43.2)).abs() < 0.01, "{r:?}");
+        (st.x, st.y) = caption_position(1920.0, 1080.0, (600.0, 60.0), 200.0, 300.0);
+        let r = caption_rect(&st, 1920.0, 1080.0, (600.0, 60.0));
+        assert!((r.0 - 200.0).abs() < 0.01 && (r.1 - 300.0).abs() < 0.01, "{r:?}");
+        (st.x, st.y) = caption_position(1920.0, 1080.0, (600.0, 60.0), 5000.0, -50.0);
+        let r = caption_rect(&st, 1920.0, 1080.0, (600.0, 60.0));
+        assert!(r.0 + r.2 <= 1920.0 - 43.0 && (r.1 - 43.2).abs() < 0.01, "{r:?}");
+        assert!(st.max_chars(608.0, 1.0) < st.max_chars(1920.0, 1.0));
     }
 
     #[test]

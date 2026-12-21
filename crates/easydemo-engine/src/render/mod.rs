@@ -1,5 +1,6 @@
 //! Metal compositor: background, shadowed rounded screen, zoom camera, cursor, camera bubble.
 
+pub mod caption;
 mod cursor_art;
 
 use std::ffi::c_void;
@@ -9,7 +10,7 @@ use std::ptr::NonNull;
 use anyhow::{Context as _, anyhow, bail};
 use easydemo_core::camera::CameraFrame;
 use easydemo_core::cursor::CursorFrame;
-use easydemo_core::layout::{OutputLayout, SQUIRCLE_EXPONENT, camera_uv, floating_camera};
+use easydemo_core::layout::{OutputLayout, RectF, SQUIRCLE_EXPONENT, camera_uv, caption_rect, floating_camera};
 use easydemo_core::style::{Background, CameraStyle, EditStyle, LOOKS, SceneKind, WALLPAPERS};
 use easydemo_core::timeline::SceneMix;
 use objc2::rc::Retained;
@@ -279,6 +280,7 @@ pub struct FrameInputs<'a> {
     pub before: CameraFrame,
     pub cursor: Option<CursorFrame>,
     pub cursor_before: Option<(f64, f64)>,
+    pub caption: Option<caption::Caption>,
 }
 
 pub struct Renderer {
@@ -293,6 +295,9 @@ pub struct Renderer {
     mip_tex: Option<Texture>,
     mip_cam: Option<Texture>,
     bg_image: Option<BgImage>,
+    caption: Option<(caption::CaptionKey, Texture)>,
+    /// Where the last frame's caption was drawn.
+    pub caption_rect: Option<RectF>,
     dummy: Texture,
     rgb_tex: Option<Texture>,
     yuv_y: Pipeline,
@@ -381,6 +386,8 @@ impl Renderer {
             mip_tex: None,
             mip_cam: None,
             bg_image: None,
+            caption: None,
+            caption_rect: None,
             dummy,
             rgb_tex: None,
             yuv_y,
@@ -925,6 +932,29 @@ impl Renderer {
                 }
                 let q = Quad { rect: p.rect, uv, params: [p.corner.0, p.corner.1, 0.0, p.alpha], viewport, ..Default::default() };
                 self.draw_camera(&enc, &q, &Grade::new(cs, cs.look, cutout), cm, person.as_ref());
+            }
+        }
+
+        // ---- caption, above everything
+        self.caption_rect = None;
+        if let Some(cap) = &inp.caption {
+            let key = caption::CaptionKey::new(cap, &style.captions, w, l.scale);
+            if self.caption.as_ref().is_none_or(|(k, _)| *k != key) {
+                let art = caption::draw(&key)?;
+                self.caption = Some((key, upload_rgba(&self.device, art.width, art.height, &art.rgba, false)?));
+            }
+            if let Some((_, tex)) = &self.caption {
+                let r = caption_rect(&style.captions, w, h, (tex.width() as f32, tex.height() as f32));
+                self.caption_rect = Some(r);
+                // Whole pixels keep the letters sharp.
+                let q = Quad {
+                    rect: [r.0.round(), r.1.round(), r.2, r.3],
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                    params: [0.0, 0.0, 0.0, 1.0],
+                    viewport,
+                    ..Default::default()
+                };
+                draw(&enc, &self.pipelines.sprite, &q, Some(tex), None);
             }
         }
 

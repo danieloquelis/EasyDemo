@@ -9,6 +9,7 @@ mod recorder_ui;
 mod settings;
 mod state;
 mod testpattern;
+mod text_input;
 mod theme;
 mod widgets;
 
@@ -153,6 +154,7 @@ fn apply_step(scene: String, delay_ms: u64, cx: &mut App) {
                             }
                         });
                     }
+                    p if p.starts_with("key:") => debug_keys(&p[4..], cx),
                     p if p.starts_with("scroll:") => debug_scroll(&p[7..], cx),
                     p if p.starts_with("mouse:") => debug_mouse(&p[6..], cx),
                     p if p.starts_with("snap:") => {
@@ -200,6 +202,30 @@ fn schedule_snapshot(dir: String, cx: &mut App) {
         let _ = cx.update(|cx| cx.quit());
     })
     .detach();
+}
+
+/// Types into the editor window: `key:cmd-a` for one key, `key:text=Hello` for letters.
+fn debug_keys(spec: &str, cx: &mut App) {
+    let Some(h) = editor::debug_window() else { return };
+    let spec = spec.to_string();
+    let _ = h.update(cx, |_, window, cx| {
+        let key = |key: &str, char: Option<String>, platform| gpui::Keystroke {
+            key: key.into(),
+            key_char: char,
+            modifiers: gpui::Modifiers { platform, ..Default::default() },
+            ..Default::default()
+        };
+        let keys = match spec.strip_prefix("text=") {
+            Some(t) => t.chars().map(|c| key(if c == ' ' { "space" } else { "a" }, Some(c.to_string()), false)).collect(),
+            None => match spec.strip_prefix("cmd-") {
+                Some(k) => vec![key(k, None, true)],
+                None => vec![key(&spec, None, false)],
+            },
+        };
+        for k in keys {
+            window.dispatch_keystroke(k, cx);
+        }
+    });
 }
 
 /// `X:Y:DY` scrolls inside the editor window, for self-tests.

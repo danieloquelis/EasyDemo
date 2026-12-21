@@ -219,6 +219,13 @@ pub fn open_microphone_settings() {
         .spawn();
 }
 
+/// Open System Settings at the Speech Recognition privacy pane.
+pub fn open_speech_settings() {
+    let _ = std::process::Command::new("open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")
+        .spawn();
+}
+
 /// Open System Settings at the Camera privacy pane.
 pub fn open_camera_settings() {
     let _ = std::process::Command::new("open")

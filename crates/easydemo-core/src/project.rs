@@ -9,11 +9,13 @@
 //! - `camera.mov`    — optional webcam
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 
 use crate::cursor::CursorTrack;
+use crate::captions::Transcript;
 use crate::style::EditStyle;
 use crate::timeline::Timeline;
 
@@ -91,12 +93,15 @@ pub struct Project {
     pub style: EditStyle,
     #[serde(default)]
     pub timeline: Timeline,
+    /// What was said, once captions were made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<Arc<Transcript>>,
 }
 
 impl Project {
     pub fn new(name: String, recording: RecordingMeta) -> Self {
         let timeline = Timeline::new(recording.duration);
-        Self { version: 1, name, recording, style: EditStyle::default(), timeline }
+        Self { version: 1, name, recording, style: EditStyle::default(), timeline, transcript: None }
     }
 
     pub fn load(dir: &Path) -> anyhow::Result<Self> {

@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use easydemo_core::layout::{FloatingCamera, OutputLayout, RectF, camera_uv, floating_camera};
+use easydemo_core::layout::{FloatingCamera, OutputLayout, RectF, camera_uv, caption_position, floating_camera};
 use easydemo_core::style::{CameraAspect, CameraLayout, CameraStyle, LOOKS, SceneKind, ScreenMotion, SplitRatio};
 use easydemo_engine::vision::FaceTrack;
 use gpui::{
@@ -32,6 +32,8 @@ pub enum CamDrag {
     Resize { anchor: (f32, f32), left: bool, top: bool },
     /// Dragging the camera of the split layout to the other side.
     Split,
+    /// Pointer offset from the caption's top-left corner, in output pixels.
+    Caption { grab: (f32, f32) },
     CropMove { what: Crop, grab: (f32, f32) },
     CropEdge { what: Crop, x: Option<bool>, y: Option<bool> },
 }
@@ -47,6 +49,7 @@ pub enum Crop {
 pub enum CamHit {
     Body,
     Corner { left: bool, top: bool },
+    Caption,
 }
 
 #[derive(Default)]
@@ -104,7 +107,7 @@ impl Map {
 }
 
 impl Editor {
-    fn output_layout(&self) -> Option<OutputLayout> {
+    pub fn output_layout(&self) -> Option<OutputLayout> {
         Some(self.composer.as_ref()?.layout(self.quality.height()))
     }
 
@@ -138,10 +141,18 @@ impl Editor {
         }
     }
 
+    fn caption_rect(&self) -> Option<RectF> {
+        self.composer.as_ref()?.caption_rect()
+    }
+
     fn camera_hit(&self, p: Point<Pixels>) -> Option<CamHit> {
         let (map, l) = self.preview_map()?;
-        let r = self.camera_rect(&l)?;
         let (x, y) = map.to_output(p);
+        // Captions lie above the camera.
+        if self.caption_rect().is_some_and(|r| x >= r.0 && y >= r.1 && x <= r.0 + r.2 && y <= r.1 + r.3) {
+            return Some(CamHit::Caption);
+        }
+        let r = self.camera_rect(&l)?;
         let reach = HANDLE / map.scale;
         let frame = x > -reach && y > -reach && x < l.width as f32 + reach && y < l.height as f32 + reach;
         if !frame {
@@ -164,11 +175,13 @@ impl Editor {
     fn preview_mouse_down(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
         let Some(hit) = self.camera_hit(ev.position) else { return };
         let Some((map, l)) = self.preview_map() else { return };
-        let Some(r) = self.camera_rect(&l) else { return };
+        let caption = hit == CamHit::Caption;
+        let Some(r) = (if caption { self.caption_rect() } else { self.camera_rect(&l) }) else { return };
         let (x, y) = map.to_output(ev.position);
         self.pause();
         self.last_edit = None;
         self.camera_ui.drag = Some(match hit {
+            CamHit::Caption => CamDrag::Caption { grab: (x - r.0, y - r.1) },
             _ if self.split_camera(&l).is_some() => CamDrag::Split,
             CamHit::Body => CamDrag::Move { grab: (x - r.0, y - r.1) },
             CamHit::Corner { left, top } => CamDrag::Resize {
@@ -177,7 +190,7 @@ impl Editor {
                 top,
             },
         });
-        self.tab = Tab::Layout;
+        self.tab = if caption { Tab::Captions } else { Tab::Layout };
         self.clear_selection();
         cx.stop_propagation();
         cx.notify();
@@ -243,6 +256,20 @@ impl Editor {
                 }
                 self.edit("cam-resize", cx, |p| p.style.camera = cam);
             }
+            CamDrag::Caption { grab } => {
+                let (Some((map, l)), Some(r)) = (self.preview_map(), self.caption_rect()) else { return true };
+                let (w, h) = (l.width as f32, l.height as f32);
+                let (px_, py_) = map.to_output(ev.position);
+                let (x, y) = (px_ - grab.0, py_ - grab.1);
+                let (mut cx_, cy) = caption_position(w, h, (r.2, r.3), x, y);
+                // Snap to the middle; hold ⌘ to place it freely.
+                let snap = !ev.modifiers.platform && (cx_ - 0.5).abs() * w * map.scale < SNAP;
+                if snap {
+                    cx_ = 0.5;
+                }
+                self.camera_ui.guides = (snap.then_some(w / 2.0), None);
+                self.edit("caption-move", cx, |p| (p.style.captions.x, p.style.captions.y) = (cx_, cy));
+            }
             CamDrag::Split => {
                 let Some((map, l)) = self.preview_map() else { return true };
                 let place = l.place(&self.project.style, SceneKind::Split);
@@ -271,16 +298,17 @@ impl Editor {
     pub fn camera_overlay(&mut self, content: AnyElement, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let bounds = self.camera_ui.preview.clone();
         let layout = self.output_layout();
-        let rect = layout.as_ref().and_then(|l| self.camera_rect(l));
-        let active = self.camera_ui.hover.is_some() || matches!(self.camera_ui.drag, Some(CamDrag::Move { .. } | CamDrag::Resize { .. } | CamDrag::Split));
-        let floating = self.scene() != SceneKind::Split;
+        let on_caption = matches!((self.camera_ui.drag, self.camera_ui.hover), (Some(CamDrag::Caption { .. }), _) | (None, Some(CamHit::Caption)));
+        let rect = if on_caption { self.caption_rect() } else { layout.as_ref().and_then(|l| self.camera_rect(l)) };
+        let active = self.camera_ui.hover.is_some() || matches!(self.camera_ui.drag, Some(CamDrag::Move { .. } | CamDrag::Resize { .. } | CamDrag::Split | CamDrag::Caption { .. }));
+        let floating = !on_caption && self.scene() != SceneKind::Split;
         let guides = self.camera_ui.guides;
         let cursor = match (self.camera_ui.drag, self.camera_ui.hover) {
-            (Some(CamDrag::Move { .. } | CamDrag::Split), _) => CursorStyle::ClosedHand,
+            (Some(CamDrag::Move { .. } | CamDrag::Split | CamDrag::Caption { .. }), _) => CursorStyle::ClosedHand,
             (Some(CamDrag::Resize { left, top, .. }), _) | (None, Some(CamHit::Corner { left, top })) => {
                 if left == top { CursorStyle::ResizeUpLeftDownRight } else { CursorStyle::ResizeUpRightDownLeft }
             }
-            (None, Some(CamHit::Body)) => CursorStyle::OpenHand,
+            (None, Some(CamHit::Body | CamHit::Caption)) => CursorStyle::OpenHand,
             _ => CursorStyle::Arrow,
         };
         let me = cx.entity().downgrade();

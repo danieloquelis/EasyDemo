@@ -1,13 +1,14 @@
 //! Recorder windows: floating record bar, popovers, selection overlays, countdown and HUD.
 
 use gpui::BorrowAppContext;
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use easydemo_engine::capture::RecordOptions;
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, DisplayId, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, StatefulInteractiveElement,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, PlatformDisplay, Point, Render, StatefulInteractiveElement,
     Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, point, prelude::*, px,
     size,
 };
@@ -15,7 +16,7 @@ use gpui::{
 use crate::icons::{Icon, icon};
 use crate::platform::{self, PanelStyle};
 use crate::state::{AppState, Mode, PopoverKind, RecCmd, Selection, spawn_recording};
-use crate::settings::BarPosition;
+use crate::settings::{PanelPosition, Settings};
 use crate::theme::*;
 use crate::widgets::{Handler, divider, segmented, switch, vdivider};
 
@@ -65,21 +66,22 @@ struct BarPlace {
 }
 
 fn bar_place(cx: &App) -> BarPlace {
-    let saved = cx.global::<AppState>().settings.bar_position;
-    // The display it was left on may be unplugged by now.
-    let on = saved.and_then(|p| cx.displays().into_iter().find(|d| u64::from(d.id()) == p.display).map(|d| (p, d)));
     let bar = size(px(BAR_W), px(BAR_H));
-    match on {
-        Some((p, d)) => {
-            let screen = d.bounds().size;
-            BarPlace { bar: Bounds { origin: keep_on_screen(point(px(p.x), px(p.y)), bar, screen), size: bar }, screen, display: Some(d.id()) }
-        }
+    match saved_place(cx.global::<AppState>().settings.bar_position, bar, cx) {
+        Some((origin, d)) => BarPlace { bar: Bounds { origin, size: bar }, screen: d.bounds().size, display: Some(d.id()) },
         None => {
             let screen = primary_bounds(cx).size;
             let origin = point((screen.width - bar.width) / 2.0, screen.height - bar.height - px(BAR_BOTTOM));
             BarPlace { bar: Bounds { origin, size: bar }, screen, display: None }
         }
     }
+}
+
+/// Where a panel was left, unless that display has been unplugged.
+fn saved_place(p: Option<PanelPosition>, s: gpui::Size<Pixels>, cx: &App) -> Option<(Point<Pixels>, Rc<dyn PlatformDisplay>)> {
+    let p = p?;
+    let d = cx.displays().into_iter().find(|d| u64::from(d.id()) == p.display)?;
+    Some((keep_on_screen(point(px(p.x), px(p.y)), s, d.bounds().size), d))
 }
 
 fn keep_on_screen(p: Point<Pixels>, s: gpui::Size<Pixels>, screen: gpui::Size<Pixels>) -> Point<Pixels> {
@@ -123,13 +125,14 @@ pub fn close_bar(cx: &mut App) {
 pub struct RecordBar {
     styled: bool,
     focus: gpui::FocusHandle,
-    grab: Grab,
+    grab: Rc<Cell<Grab>>,
 }
 
-/// Dragging the bar with the mouse. It can start anywhere, also on a button, so a press only becomes
+/// Dragging a floating panel with the mouse. It can start anywhere, also on a button, so a press only becomes
 /// a drag after a few points.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default)]
 enum Grab {
+    #[default]
     None,
     Pressed(Point<Pixels>),
     Dragging(Point<Pixels>),
@@ -138,79 +141,71 @@ enum Grab {
 impl RecordBar {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_global::<AppState>(|_, cx| cx.notify()).detach();
-        let mut last = window.bounds().origin;
-        cx.observe_window_bounds(window, move |_, window, cx| {
-            let at = window.bounds().origin;
-            let Some(display) = window.display(cx) else { return };
-            if at != last {
-                last = at;
-                let p = BarPosition { display: display.id().into(), x: at.x.into(), y: at.y.into() };
-                log::debug!("bar moved to {p:?}");
-                // Written to disk when the bar closes or the app quits.
-                cx.update_global::<AppState, _>(|s, _| s.settings.bar_position = Some(p));
-            }
-        })
-        .detach();
-        Self { styled: false, focus: cx.focus_handle(), grab: Grab::None }
+        remember_position(window, cx, |s| &mut s.bar_position);
+        Self { styled: false, focus: cx.focus_handle(), grab: Rc::default() }
     }
+}
 
-    /// Listens before the buttons do, and also when a fast drag leaves the window.
-    fn drag_area(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let me = cx.entity().downgrade();
-        gpui::canvas(
-            |_, _, _| (),
-            move |_, _, window, _| {
-                let bar = me.clone();
-                window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, cx| {
-                    if phase.capture() && ev.button == MouseButton::Left {
-                        let _ = bar.update(cx, |this, _| this.grab = Grab::Pressed(ev.position));
+/// Makes a floating panel draggable. Must be its first child, to listen before the buttons do.
+/// Listens to the whole window, because a fast drag may leave the panel.
+fn drag_area(grab: &Rc<Cell<Grab>>) -> impl IntoElement + use<> {
+    let grab = grab.clone();
+    gpui::canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            let g = grab.clone();
+            window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, _| {
+                if phase.capture() && ev.button == MouseButton::Left {
+                    g.set(Grab::Pressed(ev.position));
+                }
+            });
+            let g = grab.clone();
+            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                let (true, Grab::Pressed(from)) = (phase.capture(), g.get()) else { return };
+                if ev.pressed_button != Some(MouseButton::Left) {
+                    g.set(Grab::None);
+                } else if (ev.position - from).magnitude() > 4.0 {
+                    g.set(Grab::Dragging(from));
+                    close_popover(cx);
+                    if !platform::is_self_test() {
+                        window.start_window_move();
                     }
-                });
-                let bar = me.clone();
-                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
-                    if !phase.capture() {
-                        return;
+                }
+            });
+            let g = grab.clone();
+            window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+                if !phase.capture() || ev.button != MouseButton::Left {
+                    return;
+                }
+                if let Grab::Dragging(from) = g.replace(Grab::None) {
+                    // Letting go over a button must not press it.
+                    cx.stop_propagation();
+                    if platform::is_self_test() {
+                        // Simulated events can't start a real window drag.
+                        let d = ev.position - from;
+                        platform::move_window_by(window, f32::from(d.x) as f64, f32::from(d.y) as f64);
                     }
-                    let held = ev.pressed_button == Some(MouseButton::Left);
-                    let start = bar.update(cx, |this, _| match this.grab {
-                        Grab::Pressed(p) if held && (ev.position - p).magnitude() > 4.0 => {
-                            this.grab = Grab::Dragging(p);
-                            true
-                        }
-                        Grab::Pressed(_) if !held => {
-                            this.grab = Grab::None;
-                            false
-                        }
-                        _ => false,
-                    });
-                    if start.unwrap_or(false) {
-                        close_popover(cx);
-                        if !platform::is_self_test() {
-                            window.start_window_move();
-                        }
-                    }
-                });
-                let bar = me.clone();
-                window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
-                    if !phase.capture() || ev.button != MouseButton::Left {
-                        return;
-                    }
-                    let grab = bar.update(cx, |this, _| std::mem::replace(&mut this.grab, Grab::None));
-                    if let Ok(Grab::Dragging(from)) = grab {
-                        // Letting go over a button must not press it.
-                        cx.stop_propagation();
-                        if platform::is_self_test() {
-                            // Simulated events can't start a real window drag.
-                            let d = ev.position - from;
-                            platform::move_window_by(window, f32::from(d.x) as f64, f32::from(d.y) as f64);
-                        }
-                    }
-                });
-            },
-        )
-        .absolute()
-        .size_0()
-    }
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
+/// Remember where a panel is dragged to. Written to disk when it closes or the app quits.
+fn remember_position<T: 'static>(window: &mut Window, cx: &mut Context<T>, slot: fn(&mut Settings) -> &mut Option<PanelPosition>) {
+    let mut last = window.bounds().origin;
+    cx.observe_window_bounds(window, move |_, window, cx| {
+        let at = window.bounds().origin;
+        let Some(display) = window.display(cx) else { return };
+        if at != last {
+            last = at;
+            let p = PanelPosition { display: display.id().into(), x: at.x.into(), y: at.y.into() };
+            cx.update_global::<AppState, _>(|s, _| *slot(&mut s.settings) = Some(p));
+        }
+    })
+    .detach();
 }
 
 fn mode_button(id: &'static str, i: Icon, label: &'static str, active: bool, mode: Mode) -> impl IntoElement {
@@ -298,7 +293,7 @@ impl Render for RecordBar {
             .border_1()
             .border_color(white(0.16))
             .text_color(white(0.95))
-            .child(self.drag_area(cx))
+            .child(drag_area(&self.grab))
             .child(
                 div()
                     .id("close")
@@ -1345,14 +1340,21 @@ impl Render for Countdown {
 
 pub struct Hud {
     styled: bool,
+    grab: Rc<Cell<Grab>>,
 }
 
 fn open_hud(cx: &mut App) {
-    // Takes the place of the bar.
-    let place = bar_place(cx);
-    let (w, h) = (px(300.), px(52.));
-    let bounds = Bounds { origin: point(place.bar.center().x - w / 2.0, place.bar.bottom() - h), size: size(w, h) };
-    let opts = panel_options(bounds, place.display, WindowBackgroundAppearance::Blurred, false);
+    let panel = size(px(300.), px(52.));
+    let (origin, display) = match saved_place(cx.global::<AppState>().settings.controls_position, panel, cx) {
+        Some((origin, d)) => (origin, Some(d.id())),
+        // Until it is dragged somewhere, it takes the place of the bar.
+        None => {
+            let place = bar_place(cx);
+            (point(place.bar.center().x - panel.width / 2.0, place.bar.bottom() - panel.height), place.display)
+        }
+    };
+    let mut opts = panel_options(Bounds { origin, size: panel }, display, WindowBackgroundAppearance::Blurred, false);
+    opts.is_movable = true;
     cx.open_window(opts, |window, cx| {
         let handle = window.window_handle();
         cx.update_global::<AppState, _>(|s, _| s.windows.hud = Some(handle));
@@ -1365,7 +1367,8 @@ fn open_hud(cx: &mut App) {
                 }
             })
             .detach();
-            Hud { styled: false }
+            remember_position(window, cx, |s| &mut s.controls_position);
+            Hud { styled: false, grab: Rc::default() }
         })
     })
     .detach_and_log_err(cx);
@@ -1373,6 +1376,7 @@ fn open_hud(cx: &mut App) {
 
 fn close_hud(cx: &mut App) {
     if let Some(h) = cx.update_global::<AppState, _>(|s, _| s.windows.hud.take()) {
+        cx.global::<AppState>().settings.save();
         close_window(h, cx);
     }
 }
@@ -1415,6 +1419,7 @@ impl Render for Hud {
             .border_1()
             .border_color(white(0.16))
             .text_color(white(0.95))
+            .child(drag_area(&self.grab))
             .child(
                 div()
                     .id("stop")

@@ -23,12 +23,14 @@ pub struct Settings {
     pub output_dir: Option<PathBuf>,
     pub fps: u32,
     /// Where the record bar was dragged to; None = bottom center of the main display.
-    pub bar_position: Option<BarPosition>,
+    pub bar_position: Option<PanelPosition>,
+    /// Where the controls shown while recording were dragged to; None = in place of the bar.
+    pub controls_position: Option<PanelPosition>,
 }
 
-/// Top left corner of the record bar, relative to its display.
+/// Top left corner of a floating panel, relative to its display.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
-pub struct BarPosition {
+pub struct PanelPosition {
     pub display: u64,
     pub x: f32,
     pub y: f32,
@@ -50,6 +52,7 @@ impl Default for Settings {
             output_dir: None,
             fps: 60,
             bar_position: None,
+            controls_position: None,
         }
     }
 }

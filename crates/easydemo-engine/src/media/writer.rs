@@ -242,6 +242,26 @@ impl AssetWriter {
         }
     }
 
+    /// Error if the writer has given up (e.g. the disk is full).
+    pub fn check(&self) -> anyhow::Result<()> {
+        if unsafe { self.writer.status() } == AVAssetWriterStatus::Failed {
+            bail!("writer failed: {}", self.error_string());
+        }
+        Ok(())
+    }
+
+    /// True until all audio has been handed over.
+    pub fn has_audio(&self) -> bool {
+        self.audio.is_some()
+    }
+
+    /// No more frames will follow, so the writer stops waiting for them.
+    pub fn finish_video(&mut self) {
+        if let Some(v) = self.video.take() {
+            unsafe { v.markAsFinished() };
+        }
+    }
+
     /// Append a rendered frame (export path). Blocks until the input is ready.
     pub fn append_pixel_buffer(&mut self, pb: &CVPixelBuffer, pts: CMTime) -> anyhow::Result<()> {
         let adaptor = self.adaptor.as_ref().context("writer has no pixel buffer adaptor")?;

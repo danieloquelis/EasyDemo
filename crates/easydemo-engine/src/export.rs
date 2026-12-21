@@ -74,37 +74,65 @@ pub fn export(dir: &Path, project: &Project, opts: &ExportOptions, mut progress:
     let audio_frames = audio.len() / CHANNELS;
     let chunk = 4096usize;
 
+    // Append the next piece of audio if the writer takes it.
+    let mut feed_audio = |writer: &mut AssetWriter, until: usize| -> anyhow::Result<bool> {
+        let Some(fmt) = &fmt else { return Ok(false) };
+        if audio_pos >= until || !writer.audio_ready() {
+            return Ok(false);
+        }
+        let end = (audio_pos + chunk).min(audio_frames);
+        let sb = fmt.sample_buffer(&audio[audio_pos * CHANNELS..end * CHANNELS], cmtime_seconds(audio_pos as f64 / SAMPLE_RATE))?;
+        writer.append_audio_blocking(&sb)?;
+        audio_pos = end;
+        if audio_pos == audio_frames {
+            // Otherwise the writer would hold back the video, waiting for more audio.
+            writer.finish_audio();
+        }
+        Ok(true)
+    };
+
     let result = (|| -> anyhow::Result<()> {
         for i in 0..n_frames {
             let t = i as f64 / opts.fps as f64;
             let (_, s) = timeline.to_source(t).context("timeline mapping")?;
-            let pb = match &pool {
-                Some(p) => pool_buffer(p)?,
-                None => crate::render::create_pixel_buffer(layout.width, layout.height)?,
-            };
-            composer.render_source(s, layout, &pb)?;
-            writer.append_pixel_buffer(&pb, cmtime_seconds(t))?;
-
-            // keep audio slightly ahead of video so the muxer can interleave
-            if let Some(fmt) = &fmt {
-                let want = (((t + 0.5) * SAMPLE_RATE) as usize).min(audio_frames);
-                while audio_pos < want {
-                    let end = (audio_pos + chunk).min(audio_frames);
-                    let sb = fmt.sample_buffer(&audio[audio_pos * CHANNELS..end * CHANNELS], cmtime_seconds(audio_pos as f64 / SAMPLE_RATE))?;
-                    writer.append_audio_blocking(&sb)?;
-                    audio_pos = end;
+            // Frees the frame's temporary system objects now instead of at the end of the export.
+            objc2::rc::autoreleasepool(|_| -> anyhow::Result<()> {
+                let pb = match &pool {
+                    Some(p) => pool_buffer(p)?,
+                    None => crate::render::create_pixel_buffer(layout.width, layout.height)?,
+                };
+                composer.render_source(s, layout, &pb)?;
+                // The writer stops taking video until it has enough audio (and the other way
+                // round), so keep feeding audio while waiting.
+                let started = std::time::Instant::now();
+                while !writer.video_ready() {
+                    writer.check()?;
+                    if !feed_audio(&mut writer, audio_frames)? {
+                        std::thread::sleep(std::time::Duration::from_micros(300));
+                    }
+                    if started.elapsed().as_secs() > 20 {
+                        bail!("timed out waiting for video encoder");
+                    }
                 }
-            }
+                writer.append_pixel_buffer(&pb, cmtime_seconds(t))?;
+                // Stay slightly ahead of the video.
+                let want = (((t + 0.5) * SAMPLE_RATE) as usize).min(audio_frames);
+                while feed_audio(&mut writer, want)? {}
+                Ok(())
+            })?;
             if i % 4 == 0 && !progress(i as f32 / n_frames as f32) {
                 bail!("export cancelled");
             }
         }
-        if let Some(fmt) = &fmt {
-            while audio_pos < audio_frames {
-                let end = (audio_pos + chunk).min(audio_frames);
-                let sb = fmt.sample_buffer(&audio[audio_pos * CHANNELS..end * CHANNELS], cmtime_seconds(audio_pos as f64 / SAMPLE_RATE))?;
-                writer.append_audio_blocking(&sb)?;
-                audio_pos = end;
+        writer.finish_video();
+        let started = std::time::Instant::now();
+        while has_audio && writer.has_audio() {
+            if !feed_audio(&mut writer, audio_frames)? {
+                writer.check()?;
+                std::thread::sleep(std::time::Duration::from_micros(300));
+            }
+            if started.elapsed().as_secs() > 60 {
+                bail!("timed out waiting for audio encoder");
             }
         }
         writer.end_session(cmtime_seconds(duration));

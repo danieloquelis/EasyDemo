@@ -1,6 +1,7 @@
 //! On-device analysis of the camera picture (Apple Vision): person mask and face position.
 
 use std::path::Path;
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use anyhow::{Context as _, anyhow};
 use objc2::AnyThread;
@@ -13,7 +14,7 @@ use objc2_vision::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::media::reader::VideoReader;
+use crate::media::reader::{Frame, VideoReader};
 use crate::util::ns_error_string;
 
 /// Separates the person from the room, frame by frame.
@@ -48,6 +49,86 @@ impl PersonMask {
 impl Default for PersonMask {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// A camera picture together with the mask made from it.
+#[derive(Clone)]
+pub struct MaskedFrame {
+    pub frame: Frame,
+    pub mask: Retained<CVPixelBuffer>,
+}
+
+unsafe impl Send for MaskedFrame {}
+
+/// Runs [`PersonMask`] on its own thread, one picture at a time.
+pub struct PersonWorker {
+    jobs: Sender<Frame>,
+    done: Receiver<Option<MaskedFrame>>,
+    busy: bool,
+    latest: Option<MaskedFrame>,
+}
+
+impl PersonWorker {
+    pub fn new() -> anyhow::Result<Self> {
+        let (jobs, todo) = channel::<Frame>();
+        let (send, done) = channel();
+        std::thread::Builder::new().name("person-mask".into()).spawn(move || {
+            let mut person = PersonMask::new();
+            for frame in todo {
+                let out = match objc2::rc::autoreleasepool(|_| person.mask(&frame.buffer)) {
+                    Ok(mask) => Some(MaskedFrame { frame, mask }),
+                    Err(e) => {
+                        log::warn!("{e:#}");
+                        None
+                    }
+                };
+                if send.send(out).is_err() {
+                    break;
+                }
+            }
+        })?;
+        Ok(Self { jobs, done, busy: false, latest: None })
+    }
+
+    fn finish(&mut self, out: Option<MaskedFrame>) {
+        self.busy = false;
+        if out.is_some() {
+            self.latest = out;
+        }
+    }
+
+    fn start(&mut self, frame: &Frame) {
+        self.busy = self.jobs.send(frame.clone()).is_ok();
+    }
+
+    /// The mask for exactly this picture.
+    pub fn exact(&mut self, frame: &Frame) -> Option<MaskedFrame> {
+        while self.busy {
+            let out = self.done.recv().ok().flatten();
+            self.finish(out);
+        }
+        if self.latest.as_ref().is_none_or(|m| m.frame.pts != frame.pts) {
+            self.start(frame);
+            let out = self.done.recv().ok().flatten();
+            self.finish(out);
+        }
+        self.latest.clone().filter(|m| m.frame.pts == frame.pts)
+    }
+
+    /// For playback: the newest finished picture, up to `max_lag` seconds old, without waiting.
+    pub fn live(&mut self, frame: &Frame, max_lag: f64) -> Option<MaskedFrame> {
+        while let Ok(out) = self.done.try_recv() {
+            self.finish(out);
+        }
+        match &self.latest {
+            Some(m) if (0.0..=max_lag).contains(&(frame.pts - m.frame.pts)) => {}
+            _ => return self.exact(frame),
+        }
+        if !self.busy && self.latest.as_ref().is_some_and(|m| m.frame.pts != frame.pts) {
+            self.start(frame);
+        }
+        self.latest.clone()
     }
 }
 

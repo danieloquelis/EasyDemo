@@ -20,7 +20,6 @@ pub fn black(alpha: f32) -> Rgba {
 
 // Recorder (glass) palette
 pub const GLASS_TINT: u32 = 0x24343e;
-pub const ACCENT_BLUE: u32 = 0x2f7bf6;
 
 // Editor palette
 pub const EDITOR_BG: u32 = 0x0b0b0d;
@@ -31,10 +30,15 @@ pub const CONTROL_HOVER: u32 = 0x2a2a30;
 pub const TEXT: u32 = 0xeeeef0;
 pub const TEXT_DIM: u32 = 0x8b8b93;
 pub const TEXT_FAINT: u32 = 0x5c5c64;
-pub const PURPLE: u32 = 0x6a5cff;
-pub const PURPLE_DARK: u32 = 0x4e3fe0;
-pub const PURPLE_SOFT: u32 = 0xa79dff;
-pub const CLIP_YELLOW: u32 = 0xc08a2e;
+
+// EasyDemo's own colors, from the app icon
+pub const ACCENT: u32 = 0x3380ff;
+pub const ACCENT_DARK: u32 = 0x1a64d6;
+pub const ACCENT_SOFT: u32 = 0x8ab6ff;
+pub const CORAL: u32 = 0xff664d;
+pub const CORAL_SOFT: u32 = 0xffb3a5;
+pub const CLIP_ORANGE: u32 = 0xe8892b;
+
 pub const RECORD_RED: u32 = 0xff453a;
 
 pub fn hsla_from(hex: u32) -> Hsla {

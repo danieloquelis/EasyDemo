@@ -10,16 +10,18 @@ use easydemo_core::project::{Project, ProjectPaths};
 use easydemo_core::speech::Speech;
 use easydemo_core::style::{SceneKind, ScreenMotion};
 use easydemo_core::timeline::SceneMix;
-use objc2::rc::Retained;
 use objc2_core_video::{CVPixelBuffer, CVPixelBufferGetHeight, CVPixelBufferGetWidth};
 
-use crate::media::reader::FrameCursor;
+use crate::media::reader::{Frame, FrameCursor};
 use crate::media::pcm::{CHANNELS, SAMPLE_RATE};
 use crate::render::{FrameInputs, Renderer};
-use crate::vision::{FaceTrack, PersonMask};
+use crate::vision::{FaceTrack, MaskedFrame, PersonWorker};
 
 /// Motion blur exposure at full strength, in seconds.
 const EXPOSURE: f64 = 1.0 / 30.0;
+
+/// How far the cutout may trail during playback, in seconds.
+const MAX_LAG: f64 = 0.12;
 
 pub struct Composer {
     pub project: Project,
@@ -31,10 +33,10 @@ pub struct Composer {
     cam: Option<FrameCursor>,
     renderer: Renderer,
     tracks_key: (String, u32, ScreenMotion),
-    person: Option<PersonMask>,
-    /// Mask of the camera frame with this timestamp.
+    person: Option<PersonWorker>,
+    /// Playing back: a cutout may be a moment late rather than hold up the picture.
+    pub live: bool,
     cam_size: Option<(u32, u32)>,
-    mask: Option<(f64, Retained<CVPixelBuffer>)>,
     faces: Option<FaceTrack>,
     speech: Option<Speech>,
 }
@@ -65,7 +67,7 @@ impl Composer {
             tracks_key: (String::new(), 0, ScreenMotion::default()),
             person: None,
             cam_size: None,
-            mask: None,
+            live: false,
             faces: None,
             speech: None,
         };
@@ -170,18 +172,14 @@ impl Composer {
             .visibility(s)
     }
 
-    /// The person's outline, computed once per camera frame.
-    fn person_mask(&mut self, pts: f64, frame: &CVPixelBuffer) -> Option<Retained<CVPixelBuffer>> {
-        if self.mask.as_ref().is_none_or(|(p, _)| *p != pts) {
-            match objc2::rc::autoreleasepool(|_| self.person.get_or_insert_default().mask(frame)) {
-                Ok(m) => self.mask = Some((pts, m)),
-                Err(e) => {
-                    log::warn!("{e:#}");
-                    return None;
-                }
-            }
+    /// The camera picture with the person's outline.
+    fn person_mask(&mut self, frame: &Frame) -> Option<MaskedFrame> {
+        if self.person.is_none() {
+            self.person = PersonWorker::new().inspect_err(|e| log::warn!("person mask: {e:#}")).ok();
         }
-        self.mask.as_ref().map(|(_, m)| m.clone())
+        let live = self.live;
+        let worker = self.person.as_mut()?;
+        if live { worker.live(frame, MAX_LAG) } else { worker.exact(frame) }
     }
 
     pub fn cursor(&self) -> &SmoothedCursor {
@@ -212,7 +210,7 @@ impl Composer {
         let camera_frame = self.camera_track.at(s);
         let cam_offset = self.project.recording.camera_offset;
         let scene = self.scene_at(s);
-        let cam_frame = match self.cam.as_mut() {
+        let mut cam_frame = match self.cam.as_mut() {
             Some(c) if scene.any(|k| k != SceneKind::Screen) => c.frame_at((s - cam_offset).max(0.0)).ok().flatten().cloned(),
             _ => None,
         };
@@ -220,9 +218,13 @@ impl Composer {
             self.cam_size = Some((CVPixelBufferGetWidth(&f.buffer) as u32, CVPixelBufferGetHeight(&f.buffer) as u32));
         }
         let person = match &cam_frame {
-            Some(f) if scene.any(|k| k == SceneKind::Cutout) => self.person_mask(f.pts, &f.buffer),
+            Some(f) if scene.any(|k| k == SceneKind::Cutout) => self.person_mask(f),
             _ => None,
         };
+        // Always draw a mask with the picture it belongs to.
+        if let Some(m) = &person {
+            cam_frame = Some(m.frame.clone());
+        }
         let face = match &self.faces {
             Some(f) if style.camera.face_tracking => f.at((s - cam_offset).max(0.0)),
             _ => None,
@@ -236,7 +238,7 @@ impl Composer {
             style: &style,
             layout,
             scene,
-            person: person.as_deref(),
+            person: person.as_ref().map(|m| &*m.mask),
             face,
             camera_visibility,
             camera_frame,

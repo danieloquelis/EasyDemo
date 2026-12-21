@@ -16,7 +16,7 @@ use crate::theme::*;
 use crate::widgets::{divider, labeled_slider, section_label, segmented, switch, tip};
 
 const GRADIENTS: [(u32, u32); 12] = [
-    (0x6a5cff, 0xff6ec4),
+    (0x3380ff, 0xff664d),
     (0x00c6ff, 0x0072ff),
     (0xf7971e, 0xffd200),
     (0x11998e, 0x38ef7d),
@@ -32,7 +32,7 @@ const GRADIENTS: [(u32, u32); 12] = [
 
 const CLICK_COLORS: [u32; 6] = [0x3D8BFF, 0xFFC93D, 0xFF4D4D, 0x34C759, 0x8E5CFF, 0x8A8F98];
 const COLORS: [u32; 12] = [
-    0x0b0b0d, 0x1e1e24, 0x3a3a44, 0xf2f2f5, 0xffffff, 0x6a5cff, 0x2f7bf6, 0x10b981, 0xf59e0b, 0xef4444, 0xec4899,
+    0x0b0b0d, 0x1e1e24, 0x3a3a44, 0xf2f2f5, 0xffffff, 0xff664d, 0x3380ff, 0x10b981, 0xf59e0b, 0xef4444, 0xec4899,
     0x14b8a6,
 ];
 
@@ -87,9 +87,9 @@ fn rail_button(id: &'static str, i: Icon, active: bool) -> gpui::Stateful<gpui::
         .size(px(38.))
         .rounded(px(10.))
         .cursor_pointer()
-        .when(active, |d| d.bg(ca(PURPLE, 0.18)))
+        .when(active, |d| d.bg(ca(ACCENT, 0.18)))
         .when(!active, |d| d.hover(|s| s.bg(white(0.07))))
-        .child(icon(i).size(px(19.)).text_color(if active { c(PURPLE_SOFT) } else { white(0.85) }))
+        .child(icon(i).size(px(19.)).text_color(if active { c(ACCENT_SOFT) } else { white(0.85) }))
 }
 
 /// Vertical list of sections between the preview and the panel.
@@ -522,7 +522,7 @@ pub fn panel_header(i: Icon, title: &str, cx: &mut Context<Editor>) -> impl Into
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(icon(i).size(px(17.)).text_color(c(PURPLE_SOFT)))
+                .child(icon(i).size(px(17.)).text_color(c(ACCENT_SOFT)))
                 .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title.to_string())),
         )
         .child(
@@ -644,7 +644,7 @@ fn zoom_panel(ed: &mut Editor, cx: &mut Context<Editor>) -> AnyElement {
                 .mt(px(-9.))
                 .size(px(18.))
                 .rounded_full()
-                .bg(c(PURPLE))
+                .bg(c(ACCENT))
                 .border_2()
                 .border_color(white(1.0)),
         )
@@ -679,7 +679,7 @@ fn zoom_panel(ed: &mut Editor, cx: &mut Context<Editor>) -> AnyElement {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(icon(Icon::ZoomIn).size(px(17.)).text_color(c(PURPLE_SOFT)))
+                        .child(icon(Icon::ZoomIn).size(px(17.)).text_color(c(ACCENT_SOFT)))
                         .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child("Zoom")),
                 )
                 .child(

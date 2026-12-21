@@ -50,10 +50,10 @@ pub struct Wallpaper {
 }
 
 pub const WALLPAPERS: &[Wallpaper] = &[
-    Wallpaper { name: "Midnight", corners: [0x1b1d3a, 0x2c2463, 0x141327, 0x3a2c7a], accent: 0x8d7bff, wave: 0.9 },
+    Wallpaper { name: "EasyDemo", corners: [0x1a64d4, 0x3380ff, 0xff6347, 0xff9a28], accent: 0xffebad, wave: 0.9 },
     Wallpaper { name: "Dune", corners: [0xe8dccb, 0xc9b49b, 0xa38a74, 0xf3ebe1], accent: 0xffffff, wave: 0.7 },
     Wallpaper { name: "Lagoon", corners: [0x0b3d91, 0x1fa2ff, 0x06204d, 0x3ad6e0], accent: 0xb5f1ff, wave: 1.0 },
-    Wallpaper { name: "Indigo", corners: [0x0f0c29, 0x302b63, 0x24243e, 0x4b39c6], accent: 0x6e8bff, wave: 1.1 },
+    Wallpaper { name: "Navy", corners: [0x081226, 0x12305f, 0x0b1a38, 0x1a64d4], accent: 0x6ea8ff, wave: 1.1 },
     Wallpaper { name: "Ember", corners: [0xff7e5f, 0xfeb47b, 0xb33951, 0xffd194], accent: 0xffe3c4, wave: 0.8 },
     Wallpaper { name: "Spectrum", corners: [0x00c6ff, 0x7b2ff7, 0x00f5a0, 0x0072ff], accent: 0xffffff, wave: 1.2 },
     Wallpaper { name: "Meadow", corners: [0x134e5e, 0x71b280, 0x0b3d2e, 0xc6e377], accent: 0xeaffc2, wave: 0.9 },

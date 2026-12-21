@@ -305,7 +305,7 @@ impl Editor {
                     move |b, _, window, _| {
                         let Some(l) = layout else { return };
                         let Some(map) = Map::new(b, &l) else { return };
-                        let line = c(PURPLE_SOFT);
+                        let line = c(ACCENT_SOFT);
                         if let Some(x) = guides.0 {
                             let mut r = map.rect((x, 0.0, 0.0, l.height as f32));
                             r.origin.x -= px(0.5);
@@ -525,7 +525,7 @@ fn no_camera() -> AnyElement {
 
 /// Small drawing of a layout.
 fn layout_card(l: CameraLayout, active: bool) -> gpui::Stateful<gpui::Div> {
-    let wall = || linear_gradient(135., linear_color_stop(c(0x3b3470), 0.0), linear_color_stop(c(0x17142b), 1.0));
+    let wall = || linear_gradient(135., linear_color_stop(c(0x1a64d6), 0.0), linear_color_stop(c(0x0b1f4d), 1.0));
     let screen = |d: gpui::Div| d.absolute().bg(white(0.92)).rounded(px(5.));
     let person = |color: gpui::Rgba| {
         div()
@@ -572,8 +572,8 @@ fn layout_card(l: CameraLayout, active: bool) -> gpui::Stateful<gpui::Div> {
                     .flex_col()
                     .items_center()
                     .gap(px(1.))
-                    .child(div().size(px(15.)).rounded_full().bg(c(PURPLE)))
-                    .child(div().w(px(32.)).h(px(14.)).rounded_t(px(13.)).bg(c(PURPLE))),
+                    .child(div().size(px(15.)).rounded_full().bg(c(ACCENT)))
+                    .child(div().w(px(32.)).h(px(14.)).rounded_t(px(13.)).bg(c(ACCENT))),
             ),
     };
     let label = match l {
@@ -616,7 +616,7 @@ fn icon_card(id: &'static str, i: Icon, label: &'static str, active: bool) -> gp
         .rounded(px(10.))
         .cursor_pointer()
         .border_1()
-        .border_color(if active { ca(PURPLE_SOFT, 0.6) } else { white(0.0) })
+        .border_color(if active { ca(ACCENT_SOFT, 0.6) } else { white(0.0) })
         .hover(|s| s.border_color(white(0.25)))
         .text_color(if active { c(TEXT) } else { c(TEXT_DIM) })
         .flex()
@@ -840,7 +840,7 @@ pub fn camera_panel(ed: &mut Editor, cx: &mut Context<Editor>) -> AnyElement {
                         .p(px(2.))
                         .rounded(px(10.))
                         .border_2()
-                        .border_color(if active { c(PURPLE_SOFT) } else { white(0.0) })
+                        .border_color(if active { c(ACCENT_SOFT) } else { white(0.0) })
                         .hover(|s| s.border_color(white(0.4)))
                         .child(match picture {
                             Some(p) => img(p).w_full().h(px(48.)).rounded(px(7.)).object_fit(gpui::ObjectFit::Cover).into_any_element(),
@@ -947,7 +947,7 @@ fn crop_picture(
             .rounded_full()
             .bg(white(1.0))
             .border_2()
-            .border_color(c(PURPLE))
+            .border_color(c(ACCENT))
     };
     div()
         .id(if what == Crop::Camera { "crop-camera" } else { "crop-screen" })
@@ -1053,8 +1053,8 @@ pub fn screen_crop_sheet(ed: &mut Editor, cx: &mut Context<Editor>) -> Option<An
                             .child(
                                 plain_button("screen-crop-done", "Done")
                                     .px(px(18.))
-                                    .bg(c(PURPLE))
-                                    .hover(|s| s.bg(c(PURPLE_DARK)))
+                                    .bg(c(ACCENT))
+                                    .hover(|s| s.bg(c(ACCENT_DARK)))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.camera_ui.screen_crop = false;
                                         cx.notify();
@@ -1083,7 +1083,7 @@ pub fn block_panel(ed: &mut Editor, cx: &mut Context<Editor>) -> AnyElement {
             .rounded(px(10.))
             .cursor_pointer()
             .border_1()
-            .border_color(if active { ca(PURPLE_SOFT, 0.6) } else { white(0.0) })
+            .border_color(if active { ca(ACCENT_SOFT, 0.6) } else { white(0.0) })
             .bg(if active { white(0.09) } else { white(0.03) })
             .hover(|s| s.border_color(white(0.25)))
             .child(icon(super::timeline_view::scene_icon(scene)).size(px(17.)).text_color(c(if active { TEXT } else { TEXT_DIM })))

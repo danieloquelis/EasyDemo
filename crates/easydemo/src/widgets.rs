@@ -21,7 +21,7 @@ pub fn switch(id: impl Into<ElementId>, on: bool, on_change: Handler<bool>) -> S
         .h(px(28.))
         .rounded(px(14.))
         .p(px(3.))
-        .bg(if on { c(ACCENT_BLUE) } else { white(0.16) })
+        .bg(if on { c(ACCENT) } else { white(0.16) })
         .cursor_pointer()
         .flex()
         .when(on, |d| d.justify_end())
@@ -54,7 +54,7 @@ pub fn segmented(
                 .justify_center()
                 .cursor_pointer()
                 .text_color(if active { white(1.0) } else { white(0.75) })
-                .when(active, |d| if accent { d.bg(c(ACCENT_BLUE)) } else { d.bg(white(0.14)) })
+                .when(active, |d| if accent { d.bg(c(ACCENT)) } else { d.bg(white(0.14)) })
                 .when(!active, |d| d.hover(|s| s.bg(white(0.06))))
                 .child(label.to_string())
                 .on_click(move |_, w, cx| cb(i, w, cx)),
@@ -101,7 +101,7 @@ pub fn slider(id: impl Into<SharedString>, value: f32, on_change: Handler<f32>) 
                 .h(px(4.))
                 .rounded(px(2.))
                 .bg(white(0.12))
-                .child(div().absolute().left_0().top_0().h_full().rounded(px(2.)).bg(c(PURPLE)).w(gpui::relative(v))),
+                .child(div().absolute().left_0().top_0().h_full().rounded(px(2.)).bg(c(ACCENT)).w(gpui::relative(v))),
         )
         .child(
             div()
@@ -111,9 +111,9 @@ pub fn slider(id: impl Into<SharedString>, value: f32, on_change: Handler<f32>) 
                 .ml(px(-9.))
                 .size(px(18.))
                 .rounded_full()
-                .bg(c(PURPLE_SOFT))
+                .bg(c(ACCENT_SOFT))
                 .border_2()
-                .border_color(c(PURPLE)),
+                .border_color(c(ACCENT)),
         )
         .child(gpui::canvas(move |b, _, _| track_set.set(b), |_, _, _, _| ()).absolute().top_0().left_0().size_full())
         .on_mouse_down(gpui::MouseButton::Left, move |ev, w, cx| {

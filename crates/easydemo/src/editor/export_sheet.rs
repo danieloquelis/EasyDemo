@@ -151,7 +151,7 @@ fn button(id: &'static str, label: &'static str, primary: bool) -> gpui::Statefu
         .cursor_pointer()
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
-        .when(primary, |d| d.bg(c(PURPLE)).hover(|s| s.bg(c(PURPLE_DARK))))
+        .when(primary, |d| d.bg(c(ACCENT)).hover(|s| s.bg(c(ACCENT_DARK))))
         .when(!primary, |d| d.bg(c(CONTROL_BG)).hover(|s| s.bg(c(CONTROL_HOVER))))
         .child(label)
 }
@@ -179,7 +179,7 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> Option<AnyElement> {
                     .h(px(8.))
                     .rounded(px(4.))
                     .bg(white(0.08))
-                    .child(div().h_full().rounded(px(4.)).bg(c(PURPLE)).w(relative(p.clamp(0.0, 1.0)))),
+                    .child(div().h_full().rounded(px(4.)).bg(c(ACCENT)).w(relative(p.clamp(0.0, 1.0)))),
             )
             .child(div().flex().justify_end().child(button("export-cancel", "Cancel", false).on_click(cx.listener(
                 |this, _, _, cx| {
@@ -332,7 +332,7 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> Option<AnyElement> {
                             .flex()
                             .items_center()
                             .gap(px(10.))
-                            .child(icon(Icon::Export).size(px(18.)).text_color(c(PURPLE_SOFT)))
+                            .child(icon(Icon::Export).size(px(18.)).text_color(c(ACCENT_SOFT)))
                             .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child("Export video")),
                     )
                     .child(body),

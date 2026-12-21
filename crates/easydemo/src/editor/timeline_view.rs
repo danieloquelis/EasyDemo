@@ -192,7 +192,7 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
                         .relative()
                         .size_full()
                         .rounded(px(9.))
-                        .bg(ca(CLIP_YELLOW, 0.9))
+                        .bg(ca(CLIP_ORANGE, 0.9))
                         .border_1()
                         .border_color(if clip_selected { white(0.95) } else { ca(0xffd27a, 0.6) })
                         .child(edge_handle(("cs", clip_id as usize), true).on_mouse_down(
@@ -268,7 +268,7 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
     for z in tl.zooms.iter() {
         let target = if matches!(z.target, ZoomTarget::Auto) { "Auto" } else { "Manual" };
         let label = format!("{:.1}x {target}", z.level);
-        zooms = zooms.children(block(ed, Track::Zoom, z.id, z.start, z.end, dur, Icon::ZoomIn, label, PURPLE, PURPLE_SOFT, cx));
+        zooms = zooms.children(block(ed, Track::Zoom, z.id, z.start, z.end, dur, Icon::ZoomIn, label, ACCENT, ACCENT_SOFT, cx));
     }
 
     // ---- camera layout track
@@ -308,7 +308,7 @@ pub fn render(ed: &mut Editor, cx: &mut Context<Editor>) -> impl IntoElement + u
         }
         for b in &tl.layouts {
             let label = b.scene.label().to_string();
-            row = row.children(block(ed, Track::Layout, b.id, b.start, b.end, dur, scene_icon(b.scene), label, 0x1f8f7a, 0x7fe0cc, cx));
+            row = row.children(block(ed, Track::Layout, b.id, b.start, b.end, dur, scene_icon(b.scene), label, CORAL, CORAL_SOFT, cx));
         }
         row
     });

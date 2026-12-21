@@ -166,6 +166,8 @@ pub struct Editor {
     pub playhead: f64,
     playing: Option<(Instant, f64)>,
     frame_dirty: bool,
+    /// Preview pictures drawn since playback started.
+    played_frames: u32,
     buffers: Vec<CFRetained<CVPixelBuffer>>,
     buffer_size: (u32, u32),
     current: usize,
@@ -264,6 +266,7 @@ impl Editor {
             playhead: 0.0,
             playing: None,
             frame_dirty: true,
+            played_frames: 0,
             buffers: Vec::new(),
             buffer_size: (0, 0),
             current: 0,
@@ -411,8 +414,7 @@ impl Editor {
 
     pub fn toggle_play(&mut self, cx: &mut Context<Self>) {
         if self.playing.is_some() {
-            self.playing = None;
-            self.audio.stop();
+            self.pause();
             cx.notify();
             return;
         }
@@ -424,6 +426,7 @@ impl Editor {
         }
         self.audio.play_from(self.playhead);
         self.playing = Some((Instant::now(), self.playhead));
+        self.played_frames = 0;
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(16)).await;
@@ -454,7 +457,12 @@ impl Editor {
     }
 
     pub fn pause(&mut self) {
-        self.playing = None;
+        if let Some((t0, _)) = self.playing.take() {
+            let secs = t0.elapsed().as_secs_f64();
+            log::debug!("played {secs:.1}s at {:.0} pictures/s", f64::from(self.played_frames) / secs.max(0.001));
+            // Playback may trail a little; show the exact picture now.
+            self.frame_dirty = true;
+        }
         self.audio.stop();
     }
 
@@ -489,9 +497,11 @@ impl Editor {
         }
         let s = self.project.timeline.to_source(self.playhead).map(|(_, s)| s).unwrap_or(0.0);
         let next = (self.current + 1) % self.buffers.len();
+        comp.live = self.playing.is_some();
         match comp.render_source_yuv(s, layout, &self.buffers[next]) {
             Ok(()) => {
                 self.current = next;
+                self.played_frames += 1;
                 self.frame_dirty = false;
             }
             Err(e) => {
@@ -692,7 +702,7 @@ impl Editor {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(icon(Icon::Record).size(px(16.)).text_color(c(PURPLE_SOFT)))
+                    .child(icon(Icon::Record).size(px(16.)).text_color(c(ACCENT_SOFT)))
                     .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(self.project.name.clone())),
             )
             .child(div().flex_1())
@@ -739,8 +749,8 @@ impl Editor {
                     .h(px(34.))
                     .px(px(16.))
                     .rounded(px(9.))
-                    .bg(c(PURPLE))
-                    .hover(|s| s.bg(c(PURPLE_DARK)))
+                    .bg(c(ACCENT))
+                    .hover(|s| s.bg(c(ACCENT_DARK)))
                     .cursor_pointer()
                     .child(icon(Icon::Export).size(px(16.)).text_color(white(1.0)))
                     .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child("Export"))
@@ -770,7 +780,7 @@ impl Editor {
                     .rounded(px(7.))
                     .cursor_pointer()
                     .text_size(px(13.))
-                    .hover(|s| s.bg(c(PURPLE)))
+                    .hover(|s| s.bg(c(ACCENT)))
                     .child(p.name.clone())
                     .child(
                         div()
@@ -927,7 +937,7 @@ impl Editor {
                                     .rounded(px(8.))
                                     .cursor_pointer()
                                     .hover(|s| s.bg(white(0.07)))
-                                    .child(icon(Icon::Crop).size(px(16.)).text_color(c(if cropped { PURPLE_SOFT } else { TEXT })))
+                                    .child(icon(Icon::Crop).size(px(16.)).text_color(c(if cropped { ACCENT_SOFT } else { TEXT })))
                                     .child(div().text_size(px(13.)).child("Crop"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.pause();
@@ -1000,7 +1010,7 @@ fn menu_item(label: &'static str, active: bool) -> gpui::Stateful<gpui::Div> {
         .rounded(px(7.))
         .cursor_pointer()
         .text_size(px(13.))
-        .hover(|s| s.bg(c(PURPLE)))
+        .hover(|s| s.bg(c(ACCENT)))
         .child(label)
         .when(active, |d| d.child(icon(Icon::Check).size(px(14.)).text_color(c(TEXT))))
 }

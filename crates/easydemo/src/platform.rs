@@ -1,8 +1,10 @@
 //! macOS-specific window tweaks that GPUI doesn't expose directly.
 
+use block2::RcBlock;
 use objc2::msg_send;
+use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
-use objc2_foundation::NSInteger;
+use objc2_foundation::{NSArray, NSBundle, NSDate, NSDateFormatter, NSInteger, NSLocale, NSString, NSURL};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 fn ns_view(window: &gpui::Window) -> Option<*mut AnyObject> {
@@ -164,36 +166,108 @@ pub fn set_dock_icon_visible(visible: bool) {
     }
 }
 
+fn file_url(path: &std::path::Path) -> Retained<NSURL> {
+    NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()))
+}
+
+fn workspace() -> *mut AnyObject {
+    unsafe { msg_send![objc2::class!(NSWorkspace), sharedWorkspace] }
+}
+
+fn open_url(url: &NSURL) {
+    let ok: Bool = unsafe { msg_send![workspace(), openURL: url] };
+    if !ok.as_bool() {
+        log::warn!("couldn't open {url:?}");
+    }
+}
+
 /// Reveal a file in Finder.
 pub fn reveal_in_finder(path: &std::path::Path) {
     if std::env::var_os("EASYDEMO_SNAPSHOT").is_some() {
         return;
     }
-    let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+    let urls = NSArray::from_retained_slice(&[file_url(path)]);
+    unsafe {
+        let _: () = msg_send![workspace(), activateFileViewerSelectingURLs: &*urls];
+    }
 }
 
 pub fn open_path(path: &std::path::Path) {
-    let _ = std::process::Command::new("open").arg(path).spawn();
+    open_url(&file_url(path));
+}
+
+fn open_privacy_settings(pane: &str) {
+    let link = format!("x-apple.systempreferences:com.apple.preference.security?Privacy_{pane}");
+    if let Some(url) = NSURL::URLWithString(&NSString::from_str(&link)) {
+        open_url(&url);
+    }
 }
 
 /// Open System Settings at the Screen Recording privacy pane.
 pub fn open_screen_recording_settings() {
-    let _ = std::process::Command::new("open")
-        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
-        .spawn();
+    open_privacy_settings("ScreenCapture");
 }
 
-/// Hide the traffic-light buttons (GPUI may re-show them after layout).
-pub fn hide_window_buttons(window: &gpui::Window) {
-    let Some(win) = ns_window(window) else { return };
+/// Open System Settings at the Microphone privacy pane.
+pub fn open_microphone_settings() {
+    open_privacy_settings("Microphone");
+}
+
+/// Open System Settings at the Speech Recognition privacy pane.
+pub fn open_speech_settings() {
+    open_privacy_settings("SpeechRecognition");
+}
+
+/// Open System Settings at the Camera privacy pane.
+pub fn open_camera_settings() {
+    open_privacy_settings("Camera");
+}
+
+/// The usual About window.
+pub fn show_about() {
     unsafe {
-        for kind in 0..3usize {
-            let b: *mut AnyObject = msg_send![win, standardWindowButton: kind];
-            if !b.is_null() {
-                let _: () = msg_send![b, setHidden: Bool::YES];
-            }
-        }
+        let app: *mut AnyObject = msg_send![objc2::class!(NSApplication), sharedApplication];
+        let none: *mut AnyObject = std::ptr::null_mut();
+        let _: () = msg_send![app, orderFrontStandardAboutPanel: none];
     }
+}
+
+/// Licenses of the libraries inside the app.
+pub fn show_acknowledgements() {
+    if let Some(p) = NSBundle::mainBundle().pathForResource_ofType(Some(&NSString::from_str("Acknowledgements")), Some(&NSString::from_str("txt"))) {
+        open_path(std::path::Path::new(&p.to_string()));
+    }
+}
+
+/// Ask where to save a video. The panel adds ".mp4" itself, because the sandbox only allows writing
+/// to exactly the file it returns. `done` runs on the main thread.
+pub fn ask_where_to_save(name: &str, done: impl Fn(Option<std::path::PathBuf>) + 'static) {
+    unsafe {
+        let panel: *mut AnyObject = msg_send![objc2::class!(NSSavePanel), savePanel];
+        if panel.is_null() {
+            return done(None);
+        }
+        let types = NSArray::from_retained_slice(&[NSString::from_str("mp4")]);
+        let _: () = msg_send![panel, setAllowedFileTypes: &*types];
+        let _: () = msg_send![panel, setCanCreateDirectories: Bool::YES];
+        let _: () = msg_send![panel, setExtensionHidden: Bool::NO];
+        let _: () = msg_send![panel, setNameFieldStringValue: &*NSString::from_str(name)];
+        let panel = Retained::retain(panel).expect("panel");
+        let shown = panel.clone();
+        let block = RcBlock::new(move |answer: NSInteger| {
+            let url: Option<Retained<NSURL>> = if answer == 1 { msg_send![&*shown, URL] } else { None };
+            done(url.and_then(|u| u.path()).map(|p| p.to_string().into()));
+        });
+        let _: () = msg_send![&*panel, beginWithCompletionHandler: &*block];
+    }
+}
+
+/// Local date and time for file names, e.g. "2026-12-21 14.05.09".
+pub fn date_for_file_name() -> String {
+    let f = NSDateFormatter::new();
+    f.setLocale(Some(&NSLocale::localeWithLocaleIdentifier(&NSString::from_str("en_US_POSIX"))));
+    f.setDateFormat(Some(&NSString::from_str("yyyy-MM-dd HH.mm.ss")));
+    f.stringFromDate(&NSDate::now()).to_string()
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -210,25 +284,4 @@ pub fn screen_access_granted() -> bool {
 /// Ask macOS for screen capture access (shows the system prompt the first time).
 pub fn request_screen_access() -> bool {
     unsafe { CGRequestScreenCaptureAccess() }
-}
-
-/// Open System Settings at the Microphone privacy pane.
-pub fn open_microphone_settings() {
-    let _ = std::process::Command::new("open")
-        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
-        .spawn();
-}
-
-/// Open System Settings at the Speech Recognition privacy pane.
-pub fn open_speech_settings() {
-    let _ = std::process::Command::new("open")
-        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")
-        .spawn();
-}
-
-/// Open System Settings at the Camera privacy pane.
-pub fn open_camera_settings() {
-    let _ = std::process::Command::new("open")
-        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Camera")
-        .spawn();
 }

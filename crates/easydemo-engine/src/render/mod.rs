@@ -584,7 +584,7 @@ impl Renderer {
                 false,
             );
             desc.setUsage(MTLTextureUsage::ShaderRead);
-            desc.setStorageMode(MTLStorageMode::Shared);
+            desc.setStorageMode(upload_storage(&self.device));
             let tex = self.device.newTextureWithDescriptor(&desc).context("mask texture")?;
             CVPixelBufferLockBaseAddress(pb, CVPixelBufferLockFlags::ReadOnly);
             if let Some(base) = NonNull::new(CVPixelBufferGetBaseAddress(pb)) {
@@ -968,6 +968,11 @@ impl Renderer {
     }
 }
 
+/// Storage for textures filled from the CPU. Graphics chips with their own memory can't share textures.
+fn upload_storage(device: &Device) -> MTLStorageMode {
+    if device.hasUnifiedMemory() { MTLStorageMode::Shared } else { MTLStorageMode::Managed }
+}
+
 fn upload_rgba(device: &Device, w: u32, h: u32, rgba: &[u8], mipmapped: bool) -> anyhow::Result<Texture> {
     // Metal wants BGRA for our pipeline; swizzle on upload.
     let mut bgra = rgba.to_vec();
@@ -983,7 +988,7 @@ fn upload_rgba(device: &Device, w: u32, h: u32, rgba: &[u8], mipmapped: bool) ->
         )
     };
     desc.setUsage(MTLTextureUsage::ShaderRead);
-    desc.setStorageMode(MTLStorageMode::Shared);
+    desc.setStorageMode(upload_storage(device));
     let tex = device.newTextureWithDescriptor(&desc).context("texture")?;
     unsafe {
         tex.replaceRegion_mipmapLevel_withBytes_bytesPerRow(

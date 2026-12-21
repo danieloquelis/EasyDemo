@@ -1,6 +1,6 @@
 //! Persistent user settings (~/Library/Application Support/EasyDemo/settings.json).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -43,9 +43,36 @@ impl Default for Settings {
     }
 }
 
-fn path() -> PathBuf {
+/// Where settings, presets and background pictures live.
+pub fn support_dir() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    home.join("Library/Application Support/EasyDemo/settings.json")
+    home.join("Library/Application Support/EasyDemo")
+}
+
+fn path() -> PathBuf {
+    support_dir().join("settings.json")
+}
+
+/// Copy a chosen picture into the app's own folder. The original can't be read after a restart, and
+/// may be moved or deleted.
+pub fn keep_background(from: &Path) -> std::io::Result<PathBuf> {
+    keep_in(&support_dir().join("Backgrounds"), from)
+}
+
+fn keep_in(dir: &Path, from: &Path) -> std::io::Result<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let data = std::fs::read(from)?;
+    let mut h = std::hash::DefaultHasher::new();
+    data.hash(&mut h);
+    let mut to = dir.join(format!("{:016x}", h.finish()));
+    if let Some(e) = from.extension() {
+        to.set_extension(e);
+    }
+    if !to.exists() {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(&to, data)?;
+    }
+    Ok(to)
 }
 
 impl Settings {
@@ -71,5 +98,23 @@ impl Settings {
             return dir.into();
         }
         self.output_dir.clone().unwrap_or_else(easydemo_core::project::default_library_dir)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backgrounds_are_copied_once() {
+        let dir = std::env::temp_dir().join(format!("easydemo-bg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let from = dir.join("Beach.jpg");
+        std::fs::write(&from, b"picture").unwrap();
+        let kept = keep_in(&dir.join("kept"), &from).unwrap();
+        assert_eq!(kept, keep_in(&dir.join("kept"), &from).unwrap());
+        std::fs::remove_file(&from).unwrap();
+        assert_eq!((std::fs::read(&kept).unwrap().as_slice(), kept.extension().unwrap()), (&b"picture"[..], "jpg".as_ref()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

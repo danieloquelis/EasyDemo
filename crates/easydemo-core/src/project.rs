@@ -179,7 +179,9 @@ impl ProjectPaths {
 /// Default location for new recordings: `~/Movies/EasyDemo`.
 pub fn default_library_dir() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    home.join("Movies").join("EasyDemo")
+    let movies = home.join("Movies");
+    // Inside the sandbox this is a link to the real folder.
+    movies.canonicalize().unwrap_or(movies).join("EasyDemo")
 }
 
 #[cfg(test)]

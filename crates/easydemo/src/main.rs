@@ -20,7 +20,7 @@ use gpui::{App, KeyBinding, Menu, MenuItem, actions};
 
 use crate::state::{AppState, Mode, PopoverKind};
 
-actions!(easydemo, [Quit, NewRecording]);
+actions!(easydemo, [Quit, NewRecording, About, Acknowledgements, Hide, HideOthers]);
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -51,11 +51,26 @@ fn run_app() {
                 recorder_ui::open_bar(cx);
             }
         });
-        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-n", NewRecording, None)]);
+        cx.on_action(|_: &About, _| platform::show_about());
+        cx.on_action(|_: &Acknowledgements, _| platform::show_acknowledgements());
+        cx.on_action(|_: &Hide, cx| cx.hide());
+        cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+        cx.bind_keys([
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-n", NewRecording, None),
+            KeyBinding::new("cmd-h", Hide, None),
+            KeyBinding::new("alt-cmd-h", HideOthers, None),
+        ]);
         cx.set_menus([Menu {
             name: "EasyDemo".into(),
             items: vec![
+                MenuItem::action("About EasyDemo", About),
+                MenuItem::action("Acknowledgements", Acknowledgements),
+                MenuItem::separator(),
                 MenuItem::action("New Recording", NewRecording),
+                MenuItem::separator(),
+                MenuItem::action("Hide EasyDemo", Hide),
+                MenuItem::action("Hide Others", HideOthers),
                 MenuItem::separator(),
                 MenuItem::action("Quit EasyDemo", Quit),
             ],
@@ -170,6 +185,8 @@ fn apply_step(scene: String, delay_ms: u64, cx: &mut App) {
                     }
                     p if p.starts_with("ed.") => editor::debug_action(&p[3..], cx),
                     "permissions" => recorder_ui::debug_permissions(cx),
+                    "about" => platform::show_about(),
+                    "acknowledgements" => platform::show_acknowledgements(),
                     "notice" => recorder_ui::debug_notice(cx),
                     "hud" => recorder_ui::debug_open_hud(cx),
                     _ => {}

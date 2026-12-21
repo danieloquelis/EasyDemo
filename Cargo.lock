@@ -1050,6 +1050,7 @@ name = "easydemo"
 version = "2.0.0"
 dependencies = [
  "anyhow",
+ "block2 0.6.2",
  "dispatch2",
  "easydemo-core",
  "easydemo-engine",

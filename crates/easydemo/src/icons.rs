@@ -11,7 +11,6 @@ pub enum Icon {
     Display,
     Window,
     Area,
-    Device,
     Camera,
     CameraOff,
     Mic,
@@ -72,7 +71,6 @@ impl Icon {
             Icon::Display => r##"<rect x="2.5" y="4.5" width="19" height="14" rx="3"/><path d="M6.5 14.5h11" stroke-width="2.4"/>"##,
             Icon::Window => r##"<rect x="2.5" y="4.5" width="19" height="15" rx="3"/><path d="M2.5 9h19"/><circle cx="5.6" cy="6.8" r=".4" fill="#fff"/><circle cx="7.6" cy="6.8" r=".4" fill="#fff"/><circle cx="9.6" cy="6.8" r=".4" fill="#fff"/>"##,
             Icon::Area => r##"<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M11 4h2M11 20h2M4 11v2M20 11v2"/>"##,
-            Icon::Device => r##"<rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M9 6.5h.01M12 6.5h.01M15 6.5h.01M9 9.5h.01M12 9.5h.01M15 9.5h.01M9 12.5h.01M12 12.5h.01M15 12.5h.01M9 15.5h.01M12 15.5h.01M15 15.5h.01" stroke-width="1.6"/><path d="M10.5 19h3"/>"##,
             Icon::Camera => r##"<rect x="2.5" y="6.5" width="13" height="11" rx="2.5"/><path d="M15.5 10.5l6-3.5v10l-6-3.5"/>"##,
             Icon::CameraOff => r##"<path d="M9 6.5h4a2.5 2.5 0 0 1 2.5 2.5v1.5l6-3.5v10l-3.2-1.9M15.5 15v.5a2.5 2.5 0 0 1-2.5 2.5H5a2.5 2.5 0 0 1-2.5-2.5V9A2.5 2.5 0 0 1 5 6.5"/><path d="M3 3l18 18"/>"##,
             Icon::Mic => r##"<rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v4"/>"##,
@@ -125,7 +123,7 @@ impl Icon {
     }
 
     pub const ALL: &'static [Icon] = &[
-        Icon::Display, Icon::Window, Icon::Area, Icon::Device, Icon::Camera, Icon::CameraOff, Icon::Mic,
+        Icon::Display, Icon::Window, Icon::Area, Icon::Camera, Icon::CameraOff, Icon::Mic,
         Icon::MicOff, Icon::ScreenAudio, Icon::ScreenAudioOff, Icon::Folder, Icon::Settings, Icon::ChevronDown,
         Icon::ChevronRight, Icon::ChevronLeft, Icon::Close, Icon::Check, Icon::Record, Icon::Stop, Icon::Pause,
         Icon::Play, Icon::Restart, Icon::Trash, Icon::Scissors, Icon::ZoomIn, Icon::ZoomOut, Icon::Cursor,

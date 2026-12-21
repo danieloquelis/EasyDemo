@@ -17,7 +17,6 @@ pub enum Mode {
     Display,
     Window,
     Area,
-    Device,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,7 +204,7 @@ impl AppState {
 
     pub fn new_project_dir(&self, label: &str) -> PathBuf {
         let dir = self.settings.library_dir();
-        let now = chrono_like_now();
+        let now = crate::platform::date_for_file_name();
         let base = format!("{} {}", sanitize(label), now);
         let mut p = dir.join(format!("{base}.{}", easydemo_core::project::PROJECT_EXT));
         let mut i = 2;
@@ -224,17 +223,6 @@ fn short_name(s: &str) -> String {
 
 fn sanitize(s: &str) -> String {
     s.chars().map(|c| if c == '/' || c == ':' { '-' } else { c }).collect()
-}
-
-/// "2026-12-21 00-28-02" in local time (via `date`, avoiding a chrono dependency).
-pub fn chrono_like_now() -> String {
-    std::process::Command::new("date")
-        .arg("+%Y-%m-%d %H.%M.%S")
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| crate::cli::timestamp())
 }
 
 /// Start a recording on a dedicated thread that owns the [`Recorder`].

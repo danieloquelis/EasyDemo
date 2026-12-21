@@ -69,14 +69,16 @@ impl Editor {
             self.run_export(PathBuf::from(out), cx);
             return;
         }
-        let dir = dirs_movies();
-        let rx = cx.prompt_for_new_path(&dir, Some(&format!("{name}.mp4")));
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(path))) = rx.await {
-                let _ = this.update(cx, |this, cx| this.run_export(path, cx));
-            }
-        })
-        .detach();
+        let me = cx.entity().downgrade();
+        let app = cx.to_async();
+        crate::platform::ask_where_to_save(&name, move |path| {
+            let (Some(path), me) = (path, me.clone()) else { return };
+            // The panel may answer while the editor is being updated.
+            app.spawn(async move |cx| {
+                let _ = me.update(cx, |this, cx| this.run_export(path, cx));
+            })
+            .detach();
+        });
     }
 
     fn run_export(&mut self, out: PathBuf, cx: &mut Context<Self>) {
@@ -129,10 +131,6 @@ impl Editor {
         .detach();
         cx.notify();
     }
-}
-
-fn dirs_movies() -> PathBuf {
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Movies")).unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
 fn sanitize(s: &str) -> String {

@@ -16,8 +16,7 @@ fn path() -> PathBuf {
     if let Some(dir) = std::env::var_os("EASYDEMO_LIBRARY") {
         return PathBuf::from(dir).join("presets.json");
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    home.join("Library/Application Support/EasyDemo/presets.json")
+    crate::settings::support_dir().join("presets.json")
 }
 
 pub fn load() -> Vec<Preset> {

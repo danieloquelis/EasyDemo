@@ -7,7 +7,7 @@
     <key>CFBundleDisplayName</key>
     <string>EasyDemo</string>
     <key>CFBundleIdentifier</key>
-    <string>com.easydemo.rust</string>
+    <string>__BUNDLE_ID__</string>
     <key>CFBundleExecutable</key>
     <string>EasyDemo</string>
     <key>CFBundleIconFile</key>
@@ -22,6 +22,18 @@
     <string>15.0</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.video</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>© 2025–2026 Daniel Oquelis</string>
+    <key>ITSAppUsesNonExemptEncryption</key>
+    <false/>
+    <key>CFBundleSupportedPlatforms</key>
+    <array>
+        <string>MacOSX</string>
+    </array>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key>

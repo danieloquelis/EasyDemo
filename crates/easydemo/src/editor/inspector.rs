@@ -414,7 +414,7 @@ fn choose_image(_ed: &mut Editor, cx: &mut Context<Editor>) {
     cx.spawn(async move |this, cx| {
         if let Ok(Ok(Some(paths))) = rx.await {
             if let Some(p) = paths.into_iter().next() {
-                let path = p.to_string_lossy().to_string();
+                let path = crate::settings::keep_background(&p).unwrap_or(p).to_string_lossy().to_string();
                 let _ = this.update(cx, |this, cx| {
                     this.edit("bg-image", cx, |pr| pr.style.background = Background::Image { path });
                 });

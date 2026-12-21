@@ -16,6 +16,7 @@ env_logger.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 objc2 = "0.6"
+block2 = "0.6"
 objc2-foundation = "0.3.2"
 raw-window-handle = "0.6"
 dispatch2 = "0.3"

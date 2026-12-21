@@ -202,8 +202,7 @@ impl Render for RecordBar {
                     .px(px(4.))
                     .child(mode_button("m-display", Icon::Display, "Display", mode == Some(Mode::Display), Mode::Display))
                     .child(mode_button("m-window", Icon::Window, "Window", mode == Some(Mode::Window), Mode::Window))
-                    .child(mode_button("m-area", Icon::Area, "Area", mode == Some(Mode::Area), Mode::Area))
-                    .child(mode_button("m-device", Icon::Device, "Device", mode == Some(Mode::Device), Mode::Device)),
+                    .child(mode_button("m-area", Icon::Area, "Area", mode == Some(Mode::Area), Mode::Area)),
             )
             .child(vdivider(px(40.)))
             .child(
@@ -303,11 +302,6 @@ fn select_mode(mode: Mode, cx: &mut App) {
             _ => Selection::None,
         };
     });
-    if mode == Mode::Device {
-        show_notice("Recording iPhone and iPad screens isn't supported yet.", None, cx);
-        cx.update_global::<AppState, _>(|s, _| s.mode = None);
-        return;
-    }
     if !same && cx.global::<AppState>().permission_error.is_some() {
         show_notice(
             "EasyDemo needs Screen Recording permission. Allow it in System Settings, then reopen EasyDemo.",
@@ -318,7 +312,7 @@ fn select_mode(mode: Mode, cx: &mut App) {
         return;
     }
     hide_overlays(cx);
-    if !same && mode != Mode::Device {
+    if !same {
         show_overlays(cx);
     }
 }

@@ -48,11 +48,11 @@ pub fn export(dir: &Path, project: &Project, opts: &ExportOptions, mut progress:
     let audio = mix_audio(&paths, project, &timeline)?;
     let has_audio = audio.iter().any(|s| s.abs() > 1e-6);
 
-    if let Some(parent) = opts.out.parent() {
-        std::fs::create_dir_all(parent).ok();
-    }
-    let tmp = opts.out.with_extension(format!(
-        "partial.{}",
+    // Written elsewhere first: the sandbox gives access to the chosen file, not to its folder.
+    let tmp = std::env::temp_dir().join(format!(
+        "easydemo-export-{}-{}.{}",
+        std::process::id(),
+        (crate::util::host_seconds() * 1000.0) as u64,
         opts.out.extension().and_then(|e| e.to_str()).unwrap_or("mp4")
     ));
     let mut writer = AssetWriter::new(
@@ -143,8 +143,11 @@ pub fn export(dir: &Path, project: &Project, opts: &ExportOptions, mut progress:
 
     match result {
         Ok(()) => {
-            writer.finish()?;
-            std::fs::rename(&tmp, &opts.out).context("moving export into place")?;
+            let moved = writer.finish().and_then(|()| move_file(&tmp, &opts.out).context("saving the video"));
+            if moved.is_err() {
+                std::fs::remove_file(&tmp).ok();
+            }
+            moved?;
             progress(1.0);
             Ok(())
         }
@@ -154,6 +157,15 @@ pub fn export(dir: &Path, project: &Project, opts: &ExportOptions, mut progress:
             Err(e)
         }
     }
+}
+
+/// Move `from` to `to`, also onto another disk.
+fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    if std::fs::rename(from, to).is_err() {
+        std::fs::copy(from, to)?;
+        std::fs::remove_file(from).ok();
+    }
+    Ok(())
 }
 
 fn pool_buffer(pool: &objc2_core_video::CVPixelBufferPool) -> anyhow::Result<CFRetained<CVPixelBuffer>> {

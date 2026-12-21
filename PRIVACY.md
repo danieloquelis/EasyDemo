@@ -47,11 +47,13 @@ EasyDemo requires the following macOS permissions to function:
 ### Camera Access
 - **Purpose**: To add an optional webcam overlay to your recordings
 - **Usage**: Only when you enable the webcam overlay feature
+- **Before recording**: While a camera is chosen and the record bar is open, you see its live picture, so the camera is on. None of this is saved
 - **Control**: You can revoke this permission at any time in System Settings > Privacy & Security > Camera
 
 ### Microphone Access
 - **Purpose**: To record audio commentary alongside your screen recordings
 - **Usage**: Only when you enable audio recording
+- **Before recording**: While a microphone is chosen and the record bar is open, you see how loud it is, so the microphone is on. None of this is saved
 - **Control**: You can revoke this permission at any time in System Settings > Privacy & Security > Microphone
 
 ### Speech Recognition

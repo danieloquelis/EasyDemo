@@ -28,7 +28,7 @@ You can download it from the AppStore:
 
 ## Features
 
-- **Recording:** a display, a window or an area, with system sound, microphone and camera
+- **Recording:** a display, a window or an area, with system sound, microphone and camera, which you can check before you start
 - **Automatic zooms:** follow your clicks, and can be moved, added or removed on the timeline
 - **Pointer:** smoothed, resizable, always sharp, with a click effect
 - **Camera:** drag it anywhere, or use split screen, a cutout without your background, or full screen, and change it over time

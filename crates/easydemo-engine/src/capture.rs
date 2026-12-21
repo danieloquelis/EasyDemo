@@ -209,7 +209,9 @@ impl Recorder {
             .with_height(height)
             .with_pixel_format(PixelFormat::BGRA)
             .with_shows_cursor(false)
-            .with_fps(opts.fps)
+            // A bit under one frame: with exactly 1/60 s, a 120 Hz display often misses its slot
+            // and delivers one refresh late, which shows as stutter.
+            .with_minimum_frame_interval(&screencapturekit::cm::CMTime::new(9, opts.fps as i32 * 10))
             .with_queue_depth(8)
             // The whole pipeline works on sRGB values.
             .with_color_space_name("kCGColorSpaceSRGB")?;

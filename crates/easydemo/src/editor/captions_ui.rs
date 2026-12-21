@@ -395,7 +395,10 @@ pub fn panel(ed: &mut Editor, cx: &mut Context<Editor>) -> AnyElement {
     }
     if ed.project.transcript.is_none() {
         return col
-            .child(hint("Turns what you say into text on the video. Your recording stays on this Mac."))
+            .child(hint(crate::platform::words::CAPTIONS_INTRO))
+            .when(transcribe::needs_download(), |c| {
+                c.child(hint("The first time, EasyDemo downloads a speech model (190 MB) from Hugging Face. After that, captions work offline."))
+            })
             .child(maker(ed, false, cx))
             .into_any_element();
     }

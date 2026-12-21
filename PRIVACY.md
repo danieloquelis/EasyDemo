@@ -72,6 +72,16 @@ All video and audio processing occurs **entirely on your device** using Apple's 
 
 No data is sent to external servers or cloud services.
 
+## On Windows
+
+The Windows version works the same way, with Windows' own tools: Windows.Graphics.Capture and WASAPI for the screen
+and sound, Media Foundation for the camera and video files, Windows' face detector, and Windows machine learning
+for background removal. Recordings are saved to `Videos\EasyDemo`.
+
+The one difference is captions. The first time you click "Make captions", EasyDemo downloads a speech model (about
+190 MB, OpenAI's Whisper) from Hugging Face, the only time the app goes online. Only the request for that file is
+sent; nothing about you or your recordings is. After that, captions are made on your PC without the internet.
+
 ## Third-Party Services
 
 EasyDemo does **NOT** use any third-party services, including:

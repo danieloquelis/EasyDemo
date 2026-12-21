@@ -15,12 +15,14 @@ pub mod words {
     pub const REVEAL: &str = "Show in Finder";
     pub const OPEN_SETTINGS: &str = "Open System Settings";
     pub const COMMAND_KEY: &str = "⌘";
+    pub const CAPTIONS_INTRO: &str = "Turns what you say into text on the video. Your recording stays on this Mac.";
 }
 #[cfg(target_os = "windows")]
 pub mod words {
     pub const REVEAL: &str = "Show in Explorer";
     pub const OPEN_SETTINGS: &str = "Open Windows Settings";
     pub const COMMAND_KEY: &str = "Ctrl";
+    pub const CAPTIONS_INTRO: &str = "Turns what you say into text on the video. Your recording stays on this PC.";
 }
 
 /// Whether the app can be in the Dock or not. The Windows taskbar only shows its normal windows anyway.

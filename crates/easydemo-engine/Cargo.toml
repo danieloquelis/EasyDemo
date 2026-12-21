@@ -37,7 +37,12 @@ objc2-core-text = "0.3.2"
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-numerics = "0.3"
 windows-core = "0.62"
+# Speech to text for captions (Unlicense; whisper.cpp is MIT).
+whisper-rs = { version = "0.16", features = ["log_backend"] }
+sha2 = "0.11"
 windows = { version = "0.62", features = [
+    "Win32_Globalization",
+    "Win32_Networking_WinHttp",
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Shell_PropertiesSystem",

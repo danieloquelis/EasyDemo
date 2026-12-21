@@ -53,6 +53,11 @@ fn recognizer(lang: &str) -> Option<Retained<SFSpeechRecognizer>> {
     }
 }
 
+/// Speech recognition comes with macOS.
+pub fn needs_download() -> bool {
+    false
+}
+
 /// Languages this Mac can recognize without the internet: identifier and name, sorted by name.
 pub fn languages() -> Vec<(String, String)> {
     let here = NSLocale::currentLocale();

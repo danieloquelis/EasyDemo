@@ -1,0 +1,36 @@
+name: macOS
+
+# Tests and builds the Mac app on every change, without certificates (the app is signed ad hoc). The App Store
+# upload is the separate "macOS release" workflow in build.yml, started by hand.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Setup Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --workspace --lib --bins
+
+      - name: Build the app
+        run: scripts/bundle.sh

@@ -30,7 +30,13 @@ use crate::state::{AppState, Mode, PopoverKind};
 actions!(easydemo, [Quit, NewRecording, About, Acknowledgements, Hide, HideOthers, ShowSettings, ShowInDock, OpenProject, OpenLast]);
 
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    let mut logger = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
+    // For copies without a console, such as the Microsoft Store package. Appended to: the helper process logs too.
+    let log_file = std::env::var_os("EASYDEMO_LOG_FILE");
+    if let Some(file) = log_file.and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok()) {
+        logger.target(env_logger::Target::Pipe(Box::new(file)));
+    }
+    logger.init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(target_os = "windows")]
     if let Some((launch, quiet)) = setup::wanted(&args) {

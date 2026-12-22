@@ -11,6 +11,9 @@ mod platform;
 mod presets;
 mod recorder_ui;
 mod settings;
+#[cfg(target_os = "windows")]
+#[path = "win/setup.rs"]
+mod setup;
 mod state;
 mod testpattern;
 mod text_input;
@@ -29,6 +32,13 @@ actions!(easydemo, [Quit, NewRecording, About, Acknowledgements, Hide, HideOther
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "windows")]
+    if let Some((launch, quiet)) = setup::wanted(&args) {
+        if quiet {
+            platform::attach_console();
+        }
+        return setup::run(launch, quiet, &args);
+    }
     #[cfg(target_os = "windows")]
     {
         // Explorer opens a project by starting the app with its folder.

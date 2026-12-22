@@ -40,7 +40,7 @@ use super::{PanelStyle, Space, is_self_test};
 
 #[path = "helper.rs"]
 pub mod helper;
-pub use helper::{later, send_to_running_app};
+pub use helper::{later, quit_running_app, send_to_running_app};
 
 /// Print commands' answers in the terminal they were typed in. The app has no console of its own.
 pub fn attach_console() {
@@ -290,7 +290,7 @@ impl CameraView {
 
 // ───────────────────────────── files and folders ─────────────────────────────
 
-fn known_folder(id: &GUID) -> Option<PathBuf> {
+pub(crate) fn known_folder(id: &GUID) -> Option<PathBuf> {
     unsafe {
         let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
         let path = p.to_string().ok().map(PathBuf::from);

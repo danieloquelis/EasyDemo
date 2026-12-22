@@ -18,6 +18,8 @@ const LATER: u32 = WM_APP + 1;
 pub const TRAY: u32 = WM_APP + 2;
 /// Another copy of the app was started.
 const REOPEN: u32 = WM_APP + 3;
+/// The installer asks a running copy to quit before it replaces or removes it.
+const QUIT: u32 = WM_APP + 4;
 /// Marks a project sent with WM_COPYDATA.
 const PROJECT: usize = 0xED01;
 
@@ -65,6 +67,14 @@ pub fn send_to_running_app(project: Option<&str>) -> bool {
     }
 }
 
+/// Ask a running copy of the app to quit, and wait for it. True once none runs.
+pub fn quit_running_app(timeout: std::time::Duration) -> bool {
+    let Ok(h) = (unsafe { FindWindowW(CLASS, None) }) else { return true };
+    let pid = crate::setup::pid_of(h);
+    let _ = unsafe { PostMessageW(Some(h), QUIT, WPARAM(0), LPARAM(0)) };
+    crate::setup::wait_for_exit(pid, timeout)
+}
+
 unsafe extern "system" fn on_message(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
         LATER => {
@@ -74,6 +84,7 @@ unsafe extern "system" fn on_message(h: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
         TRAY => crate::menubar::on_tray(l.0 as u32 & 0xffff),
         WM_HOTKEY => crate::menubar::run_later(w.0 as isize),
         REOPEN => crate::menubar::with_app(crate::menubar::reopen),
+        QUIT => crate::menubar::with_app(|cx| cx.quit()),
         WM_COPYDATA => {
             let data = unsafe { &*(l.0 as *const COPYDATASTRUCT) };
             if data.dwData != PROJECT {

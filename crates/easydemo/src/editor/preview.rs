@@ -61,6 +61,9 @@ impl Preview {
     }
 
     pub fn element(&self) -> Option<AnyElement> {
-        Some(gpui::img(self.image.clone()?).object_fit(ObjectFit::Contain).size_full().into_any_element())
+        // Out of the flow: in the flow, img takes the picture's aspect ratio, grows taller than the preview's box
+        // and slides under the timeline (the camera handles, which use the box, then miss the camera).
+        let img = gpui::img(self.image.clone()?).object_fit(ObjectFit::Contain);
+        Some(img.absolute().top_0().left_0().size_full().into_any_element())
     }
 }

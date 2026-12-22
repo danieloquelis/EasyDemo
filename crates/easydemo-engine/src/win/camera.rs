@@ -43,6 +43,10 @@ fn devices() -> anyhow::Result<Vec<IMFActivate>> {
         a.SetGUID(&MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID)?;
         let (mut list, mut count) = (std::ptr::null_mut(), 0u32);
         MFEnumDeviceSources(&a, &mut list, &mut count)?;
+        // Without a camera the list is null, and a slice may not start at null even when empty.
+        if list.is_null() {
+            return Ok(Vec::new());
+        }
         let found = std::slice::from_raw_parts(list as *const Option<IMFActivate>, count as usize).iter().flatten().cloned().collect();
         // The list holds a reference of each; the clones above hold their own.
         for i in 0..count as usize {

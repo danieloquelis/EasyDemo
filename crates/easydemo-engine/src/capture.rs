@@ -8,6 +8,8 @@ use easydemo_core::project::{Project, ProjectPaths, RecordingMeta};
 pub use crate::sys::capture::Recorder;
 #[cfg(target_os = "windows")]
 pub use crate::sys::desktop::show_icons_left_hidden;
+#[cfg(target_os = "windows")]
+pub use crate::sys::wgc::ask_for_access;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CaptureTarget {

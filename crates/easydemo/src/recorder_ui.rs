@@ -122,6 +122,8 @@ pub fn open_bar(cx: &mut App) {
 pub fn open_bar_with(mode: Mode, cx: &mut App) {
     open_bar(cx);
     cx.activate(true);
+    #[cfg(target_os = "windows")]
+    crate::setup::ask_for_capture_access();
     if cx.global::<AppState>().mode != Some(mode) {
         select_mode(mode, cx);
     }
@@ -131,6 +133,8 @@ pub fn open_bar_with(mode: Mode, cx: &mut App) {
 pub fn open_bar_menu(kind: PopoverKind, cx: &mut App) {
     open_bar(cx);
     cx.activate(true);
+    #[cfg(target_os = "windows")]
+    crate::setup::ask_for_capture_access();
     cx.spawn(async move |cx| {
         // After the bar, which would take the focus.
         cx.background_executor().timer(Duration::from_millis(200)).await;
@@ -637,6 +641,9 @@ fn cancel_selection(cx: &mut App) {
 }
 
 fn select_mode(mode: Mode, cx: &mut App) {
+    // While the bar is in front, so that the user has answered before the recording starts.
+    #[cfg(target_os = "windows")]
+    crate::setup::ask_for_capture_access();
     close_popover(cx);
     let same = cx.global::<AppState>().mode == Some(mode);
     cx.update_global::<AppState, _>(|s, _| {
@@ -1353,6 +1360,8 @@ impl Render for Overlay {
 // ───────────────────────────── recording flow ─────────────────────────────
 
 pub fn start_recording(cx: &mut App) {
+    #[cfg(target_os = "windows")]
+    crate::setup::ask_for_capture_access();
     log::debug!("start_recording: mode {:?}, target {:?}", cx.global::<AppState>().mode, cx.global::<AppState>().target());
     let Some(target) = cx.global::<AppState>().target() else { return };
     let countdown = cx.global::<AppState>().settings.countdown;

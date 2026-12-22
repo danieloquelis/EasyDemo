@@ -48,6 +48,10 @@ pub enum Launch {
 
 /// Whether this start is about installing or removing, and whether without a window.
 pub fn wanted(args: &[String]) -> Option<(Launch, bool)> {
+    // The Store installs, updates and removes its own copy.
+    if is_packaged() {
+        return None;
+    }
     let quiet = args.iter().any(|a| a == "--quiet");
     if args.iter().any(|a| a == "--uninstall") {
         return Some((Launch::Uninstall, quiet));
@@ -61,6 +65,21 @@ pub fn wanted(args: &[String]) -> Option<(Launch, bool)> {
         .and_then(|e| e.file_stem().map(|s| s.to_string_lossy().to_lowercase()))
         .is_some_and(|s| s.contains("setup"));
     (args.is_empty() && named_setup).then_some((Launch::Install, false))
+}
+
+/// True when this copy came from the Microsoft Store (an MSIX package).
+pub fn is_packaged() -> bool {
+    let mut len = 0u32;
+    // APPMODEL_ERROR_NO_PACKAGE (15700) when it runs on its own.
+    let r = unsafe { windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName(&mut len, None) };
+    r.0 != 15700
+}
+
+/// The Microsoft Store copy asks Windows once for leave to record without the yellow frame, when it is in front.
+pub fn ask_for_capture_access() {
+    if is_packaged() {
+        easydemo_engine::capture::ask_for_access();
+    }
 }
 
 // ───────────────────────────── where things go ─────────────────────────────

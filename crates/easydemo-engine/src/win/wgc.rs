@@ -144,3 +144,29 @@ pub fn grab(item: &GraphicsCaptureItem) -> anyhow::Result<Picture> {
     c.stop();
     p
 }
+
+/// A Microsoft Store copy must ask the user before it may record without the yellow frame, which would be in the
+/// recording. Windows asks once and remembers; other copies are simply allowed. The question is Windows' own window
+/// and only appears while one of our windows is in front (otherwise the request waits unseen), so this does nothing
+/// until then, and nothing waits for the answer.
+pub fn ask_for_access() {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    // 0: not asked yet, 1: asking, 2: answered.
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+    if pid != unsafe { GetCurrentProcessId() } || STATE.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return;
+    }
+    std::thread::spawn(|| {
+        use windows::Graphics::Capture::{GraphicsCaptureAccess, GraphicsCaptureAccessKind};
+        log::debug!("asking to record without the frame");
+        match GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless).and_then(|a| a.join()) {
+            Ok(status) => log::debug!("recording without the frame: {status:?}"),
+            Err(e) => log::debug!("recording without the frame can't be asked for: {e}"),
+        }
+        STATE.store(2, Ordering::Release);
+    });
+}

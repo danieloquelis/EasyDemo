@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="132" height="40" viewBox="0 0 132 40">
+  <rect x="0.5" y="0.5" width="131" height="39" rx="6.5" fill="#000" stroke="#a6a6a6"/>
+  <g transform="translate(9 10) scale(0.2273)" fill="#fff">
+    <path d="M0 12.4 35.7 7.5v34.5H0zm40-5.6L87.3 0v41.6H40zM0 45.7h35.7v34.6L0 75.4zm40 .5h47.3V88L40 81.3z"/>
+  </g>
+  <text x="38" y="16" fill="#fff" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.5">Download for</text>
+  <text x="37.5" y="31" fill="#fff" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16.5" font-weight="500" letter-spacing="-0.3">Windows</text>
+</svg>

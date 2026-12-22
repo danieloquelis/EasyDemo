@@ -3,6 +3,7 @@
 ![macOS build](https://github.com/danieloquelis/EasyDemo/actions/workflows/build.yml/badge.svg)
 ![Windows build](https://github.com/danieloquelis/EasyDemo/actions/workflows/windows.yml/badge.svg)
 [![App Store](https://img.shields.io/badge/App%20Store-Download-blue?logo=apple&logoColor=white)](https://apps.apple.com/de/app/easydemo-screen-recorder/id6754762371?l=en-GB)
+[![Windows](https://img.shields.io/badge/Windows-Download-blue?logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4OCA4OCI+PHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0wIDEyLjQgMzUuNyA3LjV2MzQuNUgwem00MC01LjZMODcuMyAwdjQxLjZINDB6TTAgNDUuN2gzNS43djM0LjZMMCA3NS40em00MCAuNWg0Ny4zVjg4TDQwIDgxLjN6Ii8+PC9zdmc+)](https://github.com/danieloquelis/EasyDemo/releases/latest)
 
 Beautiful screen recordings for macOS and Windows. A free and open-source alternative to Screen Studio, built in Rust
 and GPUI. Professional-quality recordings shouldn't be behind a paywall.
@@ -28,11 +29,12 @@ No data leaves your device.
 ## Download
 
 - **macOS:** [Mac App Store](https://apps.apple.com/de/app/easydemo-screen-recorder/id6754762371?l=en-GB&mt=12)
-- **Windows:** Microsoft Store (coming soon), or `EasyDemo-<version>-Setup.exe` from the
-  [releases](https://github.com/danieloquelis/EasyDemo/releases). The Setup file isn't signed yet, so Windows asks
-  once whether to run it ("More info", then "Run anyway").
+- **Windows:** `EasyDemo-<version>-Setup.exe` from the [latest release](https://github.com/danieloquelis/EasyDemo/releases/latest),
+  or the Microsoft Store (coming soon). The Setup file isn't signed yet, so Windows asks once whether to run it
+  ("More info", then "Run anyway"). It installs for you only, without administrator rights.
 
 [![Download on the App Store](https://developer.apple.com/assets/elements/badges/download-on-the-app-store.svg)](https://apps.apple.com/de/app/easydemo-screen-recorder/id6754762371?l=en-GB&mt=12)
+[![Download for Windows](assets/badges/download-for-windows.svg)](https://github.com/danieloquelis/EasyDemo/releases/latest)
 
 ### Core Principles
 

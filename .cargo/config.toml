@@ -1,0 +1,3 @@
+# Windows: put the C runtime inside the program, so it runs on PCs without Microsoft's Visual C++ runtime.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

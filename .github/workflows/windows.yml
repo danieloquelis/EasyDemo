@@ -1,11 +1,11 @@
 name: Windows
 
 # Builds the Windows downloads: EasyDemo-<version>-Setup.exe for the release page and EasyDemo-<version>.msix for
-# the Microsoft Store (Microsoft signs it when it is published). When a GitHub release is published, both files are
-# attached to it.
+# the Microsoft Store (Microsoft signs it when it is published). When a GitHub release is published, the version comes
+# from its tag and the Setup file is attached to it; the .msix is in the run's EasyDemo-Windows artifact.
 on:
   push:
-    branches: [main, windows]
+    branches: [main]
   pull_request:
   workflow_dispatch:
   release:
@@ -27,6 +27,16 @@ jobs:
       - name: Cache Rust builds
         uses: Swatinem/rust-cache@v2
 
+      - name: Use the release's version
+        # The tag (v3.1.0) wins over Cargo.toml, so the Setup file, its details and the Store package match the release.
+        if: github.event_name == 'release'
+        shell: pwsh
+        run: |
+          $v = "${{ github.event.release.tag_name }}".TrimStart("v")
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "The release tag must look like v1.2.3, not $v" }
+          (Get-Content Cargo.toml) -replace '^version = ".*"', "version = `"$v`"" | Set-Content Cargo.toml
+          Select-String -Path Cargo.toml -Pattern '^version'
+
       - name: Test
         run: cargo test --workspace --lib --bins
 
@@ -41,9 +51,10 @@ jobs:
           path: target/dist/*
           if-no-files-found: error
 
-      - name: Attach them to the release
+      - name: Attach the Setup file to the release
+        # Only the Setup file: the .msix is unsigned until the Store publishes it, so it stays in the artifact above.
         if: github.event_name == 'release'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" (Get-ChildItem target/dist/*).FullName --clobber
+        run: gh release upload "${{ github.event.release.tag_name }}" (Get-ChildItem target/dist/*-Setup.exe).FullName --clobber

@@ -1,9 +1,11 @@
 # EasyDemo - Screen Recorder
 ![Release](https://badgen.net/github/release/danieloquelis/EasyDemo?label=Release)
-![Build Status](https://github.com/danieloquelis/EasyDemo/actions/workflows/build.yml/badge.svg)
+![macOS build](https://github.com/danieloquelis/EasyDemo/actions/workflows/build.yml/badge.svg)
+![Windows build](https://github.com/danieloquelis/EasyDemo/actions/workflows/windows.yml/badge.svg)
 [![App Store](https://img.shields.io/badge/App%20Store-Download-blue?logo=apple&logoColor=white)](https://apps.apple.com/de/app/easydemo-screen-recorder/id6754762371?l=en-GB)
 
-A free, open-source screen recorder for macOS. Professional-quality recordings shouldn't be behind a paywall. For those who want a quick styled screen recording.
+Beautiful screen recordings for macOS and Windows. A free and open-source alternative to Screen Studio, built in Rust
+and GPUI. Professional-quality recordings shouldn't be behind a paywall.
 
 ![The EasyDemo editor](assets/screenshots/editor.png)
 
@@ -13,19 +15,28 @@ A free, open-source screen recorder for macOS. Professional-quality recordings s
 
 ## Description
 
-**EasyDemo** is a macOS screen recorder, written in Rust, that turns a quick recording into a polished demo: automatic zooms, smooth pointer movement, styled backgrounds, a webcam overlay and captions. It is completely free.
+**EasyDemo** turns a quick screen recording into a polished demo: automatic zooms, smooth pointer movement, styled
+backgrounds, a camera overlay and captions. It is completely free: no account, no subscription, no watermark.
 
-Born from the frustration of screen recorders being locked behind paywalls, EasyDemo provides creators, developers, and everyone a styled and quick way to record their screen without subscription fees or usage limits.
+Born from the frustration of screen recorders being locked behind paywalls, EasyDemo gives creators, developers and
+everyone a styled and quick way to record their screen without subscription fees or usage limits.
 
-The app is designed with an **offline-first** philosophy—everything is processed locally using Apple frameworks (ScreenCaptureKit, AVFoundation, Metal). No data leaves your device, ensuring complete privacy and security.
+The app is **offline-first**: everything is processed on your computer with the system's own frameworks
+(ScreenCaptureKit, AVFoundation and Metal on macOS; Windows.Graphics.Capture, Media Foundation and Direct3D on Windows).
+No data leaves your device.
 
-You can download it from the AppStore:
+## Download
+
+- **macOS:** [Mac App Store](https://apps.apple.com/de/app/easydemo-screen-recorder/id6754762371?l=en-GB&mt=12)
+- **Windows:** Microsoft Store (coming soon), or `EasyDemo-<version>-Setup.exe` from the
+  [releases](https://github.com/danieloquelis/EasyDemo/releases). The Setup file isn't signed yet, so Windows asks
+  once whether to run it ("More info", then "Run anyway").
 
 [![Download on the App Store](https://developer.apple.com/assets/elements/badges/download-on-the-app-store.svg)](https://apps.apple.com/de/app/easydemo-screen-recorder/id6754762371?l=en-GB&mt=12)
 
 ### Core Principles
 
-- **Offline-first:** All processing happens locally—no cloud, no external dependencies
+- **Offline-first:** All processing happens locally—no cloud, no account, no analytics
 - **Fast:** Written in Rust, drawn and exported on the graphics chip
 - **Professional Output:** Exported videos are high-quality and polished
 - **Simplicity:** Record → adjust → export
@@ -36,29 +47,38 @@ You can download it from the AppStore:
 - **Automatic zooms:** follow your clicks, and can be moved, added or removed on the timeline
 - **Pointer:** smoothed, resizable, always sharp, with a click effect
 - **Camera:** drag it anywhere, or use split screen, a cutout without your background, or full screen, and change it over time
-- **Captions:** made on your Mac from what you say, with words you can correct
+- **Captions:** made on your computer from what you say, with words you can correct
 - **Style:** wallpapers, gradients, colors or your own picture, padding, rounded corners, shadow and saved presets
 - **Editing:** cut, trim, change speed, crop, undo
 - **Export:** MP4 up to 4K at 60 fps, H.264 or HEVC, wide, vertical or square
-- **Menu bar:** start, stop and open recordings from any app, also with shortcuts
+- **Always at hand:** start, stop and open recordings from the menu bar (macOS) or the icon beside the clock (Windows),
+  also with shortcuts from any app
 
 ## System Requirements
 
-- macOS 15 or later, on Apple silicon or Intel
-- Screen Recording permission; camera, microphone and speech recognition only if you use them
+- **macOS** 15 or later, on Apple silicon or Intel. Screen Recording permission; camera, microphone and speech
+  recognition only if you use them
+- **Windows** 11, 64-bit (x64). Captions download a speech model (about 190 MB, Whisper) the first time you make them
 
 ## Building
 
 ```bash
-scripts/bundle.sh            # target/release/EasyDemo.app
-scripts/bundle.sh --sandbox  # the same with the App Store sandbox
-cargo test --workspace
+cargo run -p easydemo                # run the app (macOS or Windows)
+cargo test --workspace               # tests
+scripts/bundle.sh                    # macOS: target/release/EasyDemo.app
+scripts/bundle.sh --sandbox          # macOS: the same with the App Store sandbox
+./scripts/package-windows.ps1        # Windows: the Setup file and the Store package in target\dist
 ```
+
+On Windows you need the Visual Studio Build Tools (C++), the Windows SDK and LLVM, with `LIBCLANG_PATH` pointing to
+LLVM's `bin` folder.
 
 ## Privacy & Security
 
-All recording and processing happens **locally** on your Mac. No data is uploaded to any cloud service or external server. Your recordings are saved directly to your Movies folder with complete privacy.
+All recording and processing happens **locally** on your computer. No data is uploaded to any cloud service or
+external server. Recordings are saved to your Movies folder on macOS and your Videos folder on Windows. See the
+[privacy policy](PRIVACY.md).
 
 ---
 
-Built with Rust, [GPUI](https://www.gpui.rs) and native Apple frameworks.
+Built with Rust, [GPUI](https://www.gpui.rs) and each system's native frameworks.

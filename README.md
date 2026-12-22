@@ -1,9 +1,10 @@
 # EasyDemo - Screen Recorder
-![Release](https://badgen.net/github/release/danieloquelis/EasyDemo?label=Release)
-![macOS build](https://github.com/danieloquelis/EasyDemo/actions/workflows/build.yml/badge.svg)
-![Windows build](https://github.com/danieloquelis/EasyDemo/actions/workflows/windows.yml/badge.svg)
-[![App Store](https://img.shields.io/badge/App%20Store-Download-blue?logo=apple&logoColor=white)](https://apps.apple.com/de/app/easydemo-screen-recorder/id6754762371?l=en-GB)
-[![Windows](https://img.shields.io/badge/Windows-Download-blue?logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4OCA4OCI+PHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0wIDEyLjQgMzUuNyA3LjV2MzQuNUgwem00MC01LjZMODcuMyAwdjQxLjZINDB6TTAgNDUuN2gzNS43djM0LjZMMCA3NS40em00MCAuNWg0Ny4zVjg4TDQwIDgxLjN6Ii8+PC9zdmc+)](https://github.com/danieloquelis/EasyDemo/releases/latest)
+[![Release](https://img.shields.io/github/v/release/danieloquelis/EasyDemo?label=Release&color=3380ff)](https://github.com/danieloquelis/EasyDemo/releases/latest)
+[![macOS](https://img.shields.io/github/actions/workflow/status/danieloquelis/EasyDemo/macos.yml?branch=main&event=push&label=macOS&logo=apple&logoColor=white)](https://github.com/danieloquelis/EasyDemo/actions/workflows/macos.yml)
+[![Windows](https://img.shields.io/github/actions/workflow/status/danieloquelis/EasyDemo/windows.yml?branch=main&event=push&label=Windows&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4OCA4OCI+PHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0wIDEyLjQgMzUuNyA3LjV2MzQuNUgwem00MC01LjZMODcuMyAwdjQxLjZINDB6TTAgNDUuN2gzNS43djM0LjZMMCA3NS40em00MCAuNWg0Ny4zVjg4TDQwIDgxLjN6Ii8+PC9zdmc+)](https://github.com/danieloquelis/EasyDemo/actions/workflows/windows.yml)
+[![License: MIT](https://img.shields.io/github/license/danieloquelis/EasyDemo?label=License&color=e8892b)](LICENSE)
+[![App Store](https://img.shields.io/badge/App%20Store-Download-3380ff?logo=apple&logoColor=white)](https://apps.apple.com/de/app/easydemo-screen-recorder/id6754762371?l=en-GB)
+[![Windows download](https://img.shields.io/badge/Windows-Download-3380ff?logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4OCA4OCI+PHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0wIDEyLjQgMzUuNyA3LjV2MzQuNUgwem00MC01LjZMODcuMyAwdjQxLjZINDB6TTAgNDUuN2gzNS43djM0LjZMMCA3NS40em00MCAuNWg0Ny4zVjg4TDQwIDgxLjN6Ii8+PC9zdmc+)](https://github.com/danieloquelis/EasyDemo/releases/latest)
 
 Beautiful screen recordings for macOS and Windows. A free and open-source alternative to Screen Studio, built in Rust
 and GPUI. Professional-quality recordings shouldn't be behind a paywall.

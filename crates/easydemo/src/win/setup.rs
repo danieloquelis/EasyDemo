@@ -171,7 +171,8 @@ fn uninstall(remove_data: bool, progress: Progress) -> anyhow::Result<()> {
     for link in [start_menu_link(), desktop_link()].into_iter().flatten() {
         std::fs::remove_file(link).ok();
     }
-    unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(UNINSTALL_KEY)) };
+    // Already gone is fine.
+    let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(UNINSTALL_KEY)) };
     progress(0.7, "Removing the app…");
     let dir = install_dir();
     if dir.exists() {
@@ -260,7 +261,7 @@ fn open_installed() {
 }
 
 /// A program can't delete its own file while it runs, so removal runs from a copy in the temporary folder, which
-/// deletes itself a moment after it ends.
+/// is deleted once it ends.
 fn run_from_temp_copy(args: &[String]) -> anyhow::Result<()> {
     let copy = std::env::temp_dir().join(format!("EasyDemo-uninstall-{}.exe", std::process::id()));
     std::fs::copy(std::env::current_exe()?, &copy)?;
@@ -273,9 +274,16 @@ fn delete_this_copy_later() {
     if !me.starts_with(std::env::temp_dir()) {
         return;
     }
-    // Given to cmd exactly as written: Rust's own quoting of arguments isn't what cmd expects.
-    let line = format!("/c ping -n 3 127.0.0.1 >nul & del /f /q \"{}\"", me.display());
-    let _ = std::process::Command::new("cmd").raw_arg(line).creation_flags(CREATE_NO_WINDOW).spawn();
+    // Waits for this process to end, however long the window stays open.
+    let script = format!(
+        "Wait-Process -Id {} -ErrorAction SilentlyContinue; Remove-Item -LiteralPath '{}' -Force",
+        std::process::id(),
+        me.display().to_string().replace('\'', "''")
+    );
+    let _ = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
 }
 
 /// Entry point for `wanted`'s answer.
@@ -287,13 +295,13 @@ pub fn run(launch: Launch, quiet: bool, args: &[String]) {
         }
         return;
     }
+    delete_this_copy_later();
     if quiet {
         let mut say = |_: f32, what: &str| eprintln!("{what}");
         let result = match launch {
             Launch::Install => install(args.iter().any(|a| a == "--desktop-shortcut"), &mut say),
             Launch::Uninstall => uninstall(args.iter().any(|a| a == "--remove-data"), &mut say),
         };
-        delete_this_copy_later();
         if let Err(e) = result {
             eprintln!("error: {e:#}");
             std::process::exit(1);
@@ -437,9 +445,6 @@ impl Setup {
                         Stage::Failed(format!("{e:#}"))
                     }
                 };
-                if this.launch == Launch::Uninstall && this.stage == Stage::Done {
-                    delete_this_copy_later();
-                }
                 cx.notify();
             });
         })

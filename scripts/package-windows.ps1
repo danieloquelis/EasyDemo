@@ -1,14 +1,21 @@
 # Build the Windows downloads into target\dist. Run on Windows from the repository:
 #   EasyDemo-<version>-Setup.exe  the installer for the download page (the app installs itself)
 #   EasyDemo-<version>.msix       the Microsoft Store package; Microsoft signs it when it is published
-# The Store package needs the values from Partner Center > Product identity. Without them it is only for testing: with
+# With -Store the package carries EasyDemo's identity from Partner Center > Product identity. Without it, it is only for testing: with
 # Developer Mode on, `Add-AppxPackage -Register target\msix\AppxManifest.xml` installs it without a signature.
 # Needs Rust, Visual Studio Build Tools (with CMake and the Windows SDK) and LLVM (LIBCLANG_PATH) for whisper.cpp.
 param(
+    # The identity Partner Center gave EasyDemo (Store ID 9NJDWBZGWP3B), for the package that is uploaded.
+    [switch]$Store,
     [string]$IdentityName = "EasyDemo.Test",
     [string]$Publisher = "CN=EasyDemo Test",
     [string]$PublisherDisplayName = "EasyDemo"
 )
+if ($Store) {
+    $IdentityName = "DanielOquelis.EasyDemo"
+    $Publisher = "CN=36D0ECC5-EAB7-441C-B0D0-7A0152EB1EA2"
+    $PublisherDisplayName = "Daniel Oquelis"
+}
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path $PSScriptRoot)
 $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value

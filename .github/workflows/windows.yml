@@ -1,0 +1,49 @@
+name: Windows
+
+# Builds the Windows downloads: EasyDemo-<version>-Setup.exe for the release page and EasyDemo-<version>.msix for
+# the Microsoft Store (Microsoft signs it when it is published). When a GitHub release is published, both files are
+# attached to it.
+on:
+  push:
+    branches: [main, windows]
+  pull_request:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    env:
+      # whisper.cpp's Rust bindings need libclang; the runner has LLVM installed.
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --workspace --lib --bins
+
+      - name: Build the Setup file and the Store package
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -Store
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v4
+        with:
+          name: EasyDemo-Windows
+          path: target/dist/*
+          if-no-files-found: error
+
+      - name: Attach them to the release
+        if: github.event_name == 'release'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" (Get-ChildItem target/dist/*).FullName --clobber

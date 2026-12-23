@@ -28,9 +28,14 @@ No data leaves your device.
 ## Download
 
 - **macOS:** [Mac App Store](https://apps.apple.com/de/app/easydemo-screen-recorder/id6754762371?l=en-GB&mt=12)
-- **Windows:** `EasyDemo-<version>-Setup.exe` from the [latest release](https://github.com/danieloquelis/EasyDemo/releases/latest),
-  or the Microsoft Store (coming soon). The Setup file isn't signed yet, so Windows asks once whether to run it
-  ("More info", then "Run anyway"). It installs for you only, without administrator rights.
+- **Windows:** `EasyDemo-<version>-Installer.exe` from the [latest release](https://github.com/danieloquelis/EasyDemo/releases/latest),
+  or the Microsoft Store (coming soon). It installs for you only, without administrator rights.
+
+> [!IMPORTANT]
+> **Windows will try to stop the installer.** It isn't signed with a paid certificate yet, so Windows doesn't know it.
+> Your browser may say the file isn't commonly downloaded: choose **Keep**. When Windows shows "Windows protected
+> your PC", click **More info**, then **Run anyway**. You only need to do this once. The Microsoft Store version
+> won't ask.
 
 [![Download on the App Store](https://developer.apple.com/assets/elements/badges/download-on-the-app-store.svg)](https://apps.apple.com/de/app/easydemo-screen-recorder/id6754762371?l=en-GB&mt=12)
 [![Download for Windows](assets/badges/download-for-windows.svg)](https://github.com/danieloquelis/EasyDemo/releases/latest)
@@ -68,7 +73,7 @@ cargo run -p easydemo                # run the app (macOS or Windows)
 cargo test --workspace               # tests
 scripts/bundle.sh                    # macOS: target/release/EasyDemo.app
 scripts/bundle.sh --sandbox          # macOS: the same with the App Store sandbox
-./scripts/package-windows.ps1        # Windows: the Setup file and the Store package in target\dist
+./scripts/package-windows.ps1        # Windows: the installer and the Store package in target\dist
 ```
 
 On Windows you need the Visual Studio Build Tools (C++), the Windows SDK and LLVM, with `LIBCLANG_PATH` pointing to

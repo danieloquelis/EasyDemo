@@ -1,5 +1,5 @@
 # Build the Windows downloads into target\dist. Run on Windows from the repository:
-#   EasyDemo-<version>-Setup.exe  the installer for the download page (the app installs itself)
+#   EasyDemo-<version>-Installer.exe  the installer for the download page (the app installs itself)
 #   EasyDemo-<version>.msix       the Microsoft Store package; Microsoft signs it when it is published
 # With -Store the package carries EasyDemo's identity from Partner Center > Product identity. Without it, it is only for testing: with
 # Developer Mode on, `Add-AppxPackage -Register target\msix\AppxManifest.xml` installs it without a signature.
@@ -23,7 +23,7 @@ cargo build --release -p easydemo
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 New-Item -ItemType Directory -Force target\dist | Out-Null
 
-$setup = "target\dist\EasyDemo-$version-Setup.exe"
+$setup = "target\dist\EasyDemo-$version-Installer.exe"
 Copy-Item target\release\easydemo.exe $setup -Force
 "Wrote $setup ($([math]::Round((Get-Item $setup).Length / 1MB, 1)) MB)"
 

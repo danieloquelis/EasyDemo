@@ -1,8 +1,8 @@
 name: Windows
 
-# Builds the Windows downloads: EasyDemo-<version>-Setup.exe for the release page and EasyDemo-<version>.msix for
+# Builds the Windows downloads: EasyDemo-<version>-Installer.exe for the release page and EasyDemo-<version>.msix for
 # the Microsoft Store (Microsoft signs it when it is published). When a GitHub release is published, the version comes
-# from its tag and the Setup file is attached to it; the .msix is in the run's EasyDemo-Windows artifact.
+# from its tag and the installer is attached to it; the .msix is in the run's EasyDemo-Windows artifact.
 on:
   push:
     branches: [main]
@@ -28,7 +28,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Use the release's version
-        # The tag (v3.1.0) wins over Cargo.toml, so the Setup file, its details and the Store package match the release.
+        # The tag (v3.1.0) wins over Cargo.toml, so the installer, its details and the Store package match the release.
         if: github.event_name == 'release'
         shell: pwsh
         run: |
@@ -40,7 +40,7 @@ jobs:
       - name: Test
         run: cargo test --workspace --lib --bins
 
-      - name: Build the Setup file and the Store package
+      - name: Build the installer and the Store package
         shell: pwsh
         run: ./scripts/package-windows.ps1 -Store
 
@@ -51,10 +51,10 @@ jobs:
           path: target/dist/*
           if-no-files-found: error
 
-      - name: Attach the Setup file to the release
-        # Only the Setup file: the .msix is unsigned until the Store publishes it, so it stays in the artifact above.
+      - name: Attach the installer to the release
+        # Only the installer: the .msix is unsigned until the Store publishes it, so it stays in the artifact above.
         if: github.event_name == 'release'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" (Get-ChildItem target/dist/*-Setup.exe).FullName --clobber
+        run: gh release upload "${{ github.event.release.tag_name }}" (Get-ChildItem target/dist/*-Installer.exe).FullName --clobber

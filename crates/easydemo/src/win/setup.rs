@@ -1,5 +1,5 @@
 //! Installing, updating and removing EasyDemo on Windows. The app is its own installer: started as
-//! `EasyDemo-…-Setup.exe` (or with `--install`) it shows a small window that copies it to
+//! `EasyDemo-…-Installer.exe` (or with `--install`) it shows a small window that copies it to
 //! `AppData\Local\Programs\EasyDemo`, adds it to the Start menu and to Windows' list of apps. `--uninstall` removes it
 //! again. Everything is for the current user only, so no administrator rights are needed. Add `--quiet` to do it
 //! without a window.
@@ -59,11 +59,11 @@ pub fn wanted(args: &[String]) -> Option<(Launch, bool)> {
     if args.iter().any(|a| a == "--install") {
         return Some((Launch::Install, quiet));
     }
-    // The file people download is called EasyDemo-3.0.0-Setup.exe.
+    // The file people download is called EasyDemo-3.0.0-Installer.exe (3.0.0 was first EasyDemo-3.0.0-Setup.exe).
     let named_setup = std::env::current_exe()
         .ok()
         .and_then(|e| e.file_stem().map(|s| s.to_string_lossy().to_lowercase()))
-        .is_some_and(|s| s.contains("setup"));
+        .is_some_and(|s| s.contains("installer") || s.contains("setup"));
     (args.is_empty() && named_setup).then_some((Launch::Install, false))
 }
 

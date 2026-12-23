@@ -118,12 +118,15 @@ pub fn transcribe(paths: &ProjectPaths, lang: &str, mut progress: impl FnMut(f32
     let parts = passages(&pcm, RATE, MAX_PASSAGE);
     let total: f64 = parts.iter().map(|p| p.1 - p.0).sum::<f64>().max(0.001);
     let mut done = 0.0;
+    // Seconds of work per second of sound, measured on the passages so far; at first a guess for a laptop.
+    let mut pace = 1.0;
     let mut words = Vec::new();
     for (a, b) in parts {
         let clip = &pcm[(a * RATE) as usize..((b * RATE) as usize).min(pcm.len())];
         let cancel = Arc::new(AtomicBool::new(false));
         let percent = Arc::new(AtomicI32::new(0));
-        let mut params = FullParams::new(SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 });
+        // One guess per word: beam search (several guesses at once) is several times slower on a laptop, for little.
+        let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         params.set_language(Some(&lang));
         params.set_n_threads(threads);
         // One word per piece, each with its own times.
@@ -145,11 +148,15 @@ pub fn transcribe(paths: &ProjectPaths, lang: &str, mut progress: impl FnMut(f32
             params.set_abort_callback_user_data(Arc::as_ptr(&c) as *mut std::ffi::c_void);
         }
         params.set_progress_callback_safe(move |v| p.store(v, Ordering::Relaxed));
+        let began = std::time::Instant::now();
         let result = std::thread::scope(|s| {
             let job = s.spawn(|| state.full(params, clip));
             while !job.is_finished() {
                 std::thread::sleep(Duration::from_millis(100));
-                let now = done + (b - a) * percent.load(Ordering::Relaxed) as f64 / 100.0;
+                // whisper.cpp reports a passage only when it is finished, so the time taken so far moves the bar.
+                let guess = (began.elapsed().as_secs_f64() / (pace * (b - a)).max(0.1)).min(0.95);
+                let part = (percent.load(Ordering::Relaxed) as f64 / 100.0).max(guess);
+                let now = done + (b - a) * part;
                 if !progress(start + (1.0 - start) * (now / total) as f32) {
                     cancel.store(true, Ordering::Relaxed);
                 }
@@ -159,6 +166,8 @@ pub fn transcribe(paths: &ProjectPaths, lang: &str, mut progress: impl FnMut(f32
         if cancel.load(Ordering::Relaxed) {
             bail!("cancelled");
         }
+        pace = began.elapsed().as_secs_f64() / (b - a).max(0.1);
+        log::debug!("{a:.1}..{b:.1}: {pace:.2} s of work per second of sound");
         result.context("speech recognition")?;
         let mut found = Vec::new();
         for seg in state.as_iter() {

@@ -26,6 +26,9 @@ jobs:
 
       - name: Cache Rust builds
         uses: Swatinem/rust-cache@v2
+        with:
+          # A new key when whisper.cpp's build settings change: its build script doesn't notice them.
+          key: ggml-generic-avx2
 
       - name: Use the release's version
         # The tag (v3.1.0) wins over Cargo.toml, so the installer, its details and the Store package match the release.

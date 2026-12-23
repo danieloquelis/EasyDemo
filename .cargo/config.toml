@@ -1,3 +1,12 @@
 # Windows: put the C runtime inside the program, so it runs on PCs without Microsoft's Visual C++ runtime.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# whisper.cpp (Windows captions) reads GGML_* and CMAKE_* from the environment.
+[env]
+# Build for every PC with AVX2, not only for the processor of the PC that builds it (a GitHub server would crash
+# other PCs with instructions they don't have).
+GGML_NATIVE = "OFF"
+# The same built-in C runtime as Rust in every profile: without these, debug builds link whisper with the DLL runtime.
+CMAKE_POLICY_DEFAULT_CMP0091 = "NEW"
+CMAKE_MSVC_RUNTIME_LIBRARY = "MultiThreaded"

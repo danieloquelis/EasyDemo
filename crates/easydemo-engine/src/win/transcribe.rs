@@ -89,6 +89,15 @@ fn model_path() -> PathBuf {
 /// Recognize everything said in a project's microphone track (or its system sound when there is no
 /// microphone). `progress` receives 0..1 and returns false to cancel.
 pub fn transcribe(paths: &ProjectPaths, lang: &str, mut progress: impl FnMut(f32) -> bool) -> anyhow::Result<Vec<Word>> {
+    // whisper.cpp is built for processors with AVX2 (.cargo/config.toml); older ones would crash inside it.
+    #[cfg(target_arch = "x86_64")]
+    if !(std::arch::is_x86_feature_detected!("avx2")
+        && std::arch::is_x86_feature_detected!("fma")
+        && std::arch::is_x86_feature_detected!("f16c")
+        && std::arch::is_x86_feature_detected!("bmi2"))
+    {
+        bail!("captions need a processor with AVX2, which most PCs since 2015 have");
+    }
     let file = [paths.mic(), paths.system_audio()].into_iter().find(|p| p.exists()).context("this recording has no sound")?;
     // Projects from a Mac name the language with its region.
     let lang = lang.split(['-', '_']).next().unwrap_or("en").to_string();

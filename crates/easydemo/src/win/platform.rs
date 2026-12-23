@@ -83,6 +83,15 @@ thread_local! {
 pub fn style_panel(window: &Window, style: &PanelStyle) {
     let style = *style;
     with_window_later(window, move |h| {
+        // GPUI draws the panel; Windows 11 would add its own thin frame and small rounded corners around the window
+        // rectangle, which show at the ends of a rounded panel.
+        unsafe {
+            use windows::Win32::Graphics::Dwm::*;
+            let none = DWMWA_COLOR_NONE;
+            let _ = DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, (&raw const none).cast(), 4);
+            let square = DWMWCP_DONOTROUND;
+            let _ = DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const square).cast(), 4);
+        }
         if style.hide_from_capture && !is_self_test() {
             if let Err(e) = unsafe { SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE) } {
                 log::warn!("a panel may show up in recordings: {e}");

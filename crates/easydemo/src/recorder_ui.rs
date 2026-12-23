@@ -29,6 +29,17 @@ const BAR_BOTTOM: f32 = 36.0;
 
 const LEVEL_OVERLAY: isize = 24; // above normal windows, below the bar
 const LEVEL_BAR: isize = 26;
+
+// Panels on blurred glass. Windows blurs the whole window rectangle, not only the rounded panel, which leaves a
+// see-through box around it; there the window stays clear and the panel nearly solid.
+#[cfg(target_os = "macos")]
+const GLASS: WindowBackgroundAppearance = WindowBackgroundAppearance::Blurred;
+#[cfg(target_os = "macos")]
+const GLASS_ALPHA: f32 = 0.84;
+#[cfg(target_os = "windows")]
+const GLASS: WindowBackgroundAppearance = WindowBackgroundAppearance::Transparent;
+#[cfg(target_os = "windows")]
+const GLASS_ALPHA: f32 = 0.97;
 const LEVEL_POPOVER: isize = 27;
 
 /// Close a window. Deferred, because a window can't be updated while it is dispatching the
@@ -108,7 +119,7 @@ pub fn open_bar(cx: &mut App) {
         return;
     }
     let place = bar_place(cx);
-    let mut opts = panel_options(place.bar, place.display, WindowBackgroundAppearance::Blurred, true);
+    let mut opts = panel_options(place.bar, place.display, GLASS, true);
     opts.is_movable = true;
     cx.open_window(opts, |window, cx| {
         let handle = window.window_handle();
@@ -517,7 +528,7 @@ impl Render for RecordBar {
             .items_center()
             .px(px(14.))
             .gap(px(6.))
-            .bg(ca(GLASS_TINT, 0.84))
+            .bg(ca(GLASS_TINT, GLASS_ALPHA))
             .rounded(px(22.))
             .border_1()
             .border_color(white(0.16))
@@ -712,7 +723,7 @@ fn open_popover(kind: PopoverKind, anchor_x: Pixels, cx: &mut App) {
     let (w, h) = popover_size(kind, cx.global::<AppState>());
     let panel = size(px(w), px(h));
     let (origin, below) = beside_bar(&place, anchor_x, panel, px(8.));
-    let opts = panel_options(Bounds { origin, size: panel }, place.display, WindowBackgroundAppearance::Blurred, true);
+    let opts = panel_options(Bounds { origin, size: panel }, place.display, GLASS, true);
     cx.open_window(opts, move |window, cx| {
         let handle = window.window_handle();
         cx.update_global::<AppState, _>(|s, _| s.windows.popover = Some((kind, handle)));
@@ -1008,7 +1019,7 @@ impl Render for Popover {
             .size_full()
             .p(px(10.))
             .px(px(14.))
-            .bg(ca(GLASS_TINT, 0.84))
+            .bg(ca(GLASS_TINT, GLASS_ALPHA))
             .rounded(px(16.))
             .border_1()
             .border_color(white(0.16))
@@ -1537,7 +1548,7 @@ fn show_countdown(n: u32, cx: &mut App) {
     let pb = primary_bounds(cx);
     let s = px(220.);
     let bounds = Bounds { origin: point((pb.size.width - s) / 2.0, (pb.size.height - s) / 2.0), size: size(s, s) };
-    let opts = panel_options(bounds, None, WindowBackgroundAppearance::Blurred, false);
+    let opts = panel_options(bounds, None, GLASS, false);
     cx.open_window(opts, move |window, cx| {
         let handle = window.window_handle();
         cx.update_global::<AppState, _>(|s, _| s.windows.countdown = Some(handle));
@@ -1576,7 +1587,7 @@ impl Render for Countdown {
             .flex()
             .items_center()
             .justify_center()
-            .bg(ca(GLASS_TINT, 0.84))
+            .bg(ca(GLASS_TINT, GLASS_ALPHA))
             .text_color(white(1.0))
             .text_size(px(120.))
             .font_weight(FontWeight::BOLD)
@@ -1601,7 +1612,7 @@ fn open_hud(cx: &mut App) {
             (point(place.bar.center().x - panel.width / 2.0, place.bar.bottom() - panel.height), place.display)
         }
     };
-    let mut opts = panel_options(Bounds { origin, size: panel }, display, WindowBackgroundAppearance::Blurred, false);
+    let mut opts = panel_options(Bounds { origin, size: panel }, display, GLASS, false);
     opts.is_movable = true;
     cx.open_window(opts, |window, cx| {
         let handle = window.window_handle();
@@ -1662,7 +1673,7 @@ impl Render for Hud {
             .items_center()
             .gap(px(6.))
             .px(px(10.))
-            .bg(ca(GLASS_TINT, 0.84))
+            .bg(ca(GLASS_TINT, GLASS_ALPHA))
             .rounded(px(26.))
             .border_1()
             .border_color(white(0.16))
@@ -1784,7 +1795,7 @@ pub fn show_notice(text: &str, action: Option<NoticeAction>, cx: &mut App) {
     let place = bar_place(cx);
     let panel = size(px(520.), px(if action.is_some() { 96. } else { 64. }));
     let (origin, _) = beside_bar(&place, place.bar.center().x, panel, px(10.));
-    let opts = panel_options(Bounds { origin, size: panel }, place.display, WindowBackgroundAppearance::Blurred, false);
+    let opts = panel_options(Bounds { origin, size: panel }, place.display, GLASS, false);
     let text = text.to_string();
     cx.open_window(opts, move |window, cx| {
         NOTICE.with(|n| n.set(Some(window.window_handle())));
@@ -1818,7 +1829,7 @@ impl Render for Notice {
             .justify_center()
             .gap(px(8.))
             .px(px(16.))
-            .bg(ca(GLASS_TINT, 0.84))
+            .bg(ca(GLASS_TINT, GLASS_ALPHA))
             .rounded(px(16.))
             .border_1()
             .border_color(white(0.16))

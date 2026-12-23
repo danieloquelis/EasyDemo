@@ -309,13 +309,21 @@ pub fn support_dir() -> PathBuf {
     known_folder(&FOLDERID_RoamingAppData).unwrap_or_default().join("EasyDemo")
 }
 
+/// On its own thread: ShellExecute handles window messages while it starts Explorer or an app, and on the main thread
+/// they would reach a GPUI window that is still handling the click, which stops the app.
 fn open(target: &str, args: Option<&str>) {
     let (target, args) = (HSTRING::from(target), args.map(HSTRING::from));
-    let args = args.as_ref().map_or(PCWSTR::null(), |a| PCWSTR(a.as_ptr()));
-    let r = unsafe { ShellExecuteW(None, w!("open"), &target, args, None, SW_SHOWNORMAL) };
-    if r.0 as usize <= 32 {
-        log::warn!("couldn't open {target}");
-    }
+    std::thread::spawn(move || unsafe {
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let a = args.as_ref().map_or(PCWSTR::null(), |a| PCWSTR(a.as_ptr()));
+        let r = ShellExecuteW(None, w!("open"), &target, a, None, SW_SHOWNORMAL);
+        if r.0 as usize <= 32 {
+            log::warn!("couldn't open {target}");
+        }
+        if com.is_ok() {
+            CoUninitialize();
+        }
+    });
 }
 
 /// Show a file in Explorer.

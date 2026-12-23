@@ -3,6 +3,9 @@
 
 mod cli;
 mod cli_export;
+#[cfg(target_os = "windows")]
+#[path = "win/crash.rs"]
+mod crash;
 mod editor;
 mod icons;
 mod library;
@@ -30,6 +33,8 @@ use crate::state::{AppState, Mode, PopoverKind};
 actions!(easydemo, [Quit, NewRecording, About, Acknowledgements, Hide, HideOthers, ShowSettings, ShowInDock, OpenProject, OpenLast]);
 
 fn main() {
+    #[cfg(target_os = "windows")]
+    crash::record_crashes();
     let mut logger = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
     // For copies without a console, such as the Microsoft Store package. Appended to: the helper process logs too.
     let log_file = std::env::var_os("EASYDEMO_LOG_FILE");

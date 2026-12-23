@@ -45,6 +45,8 @@ pub struct Composer {
     person: Option<PersonWorker>,
     /// Playing back: a cutout may be a moment late rather than hold up the picture.
     pub live: bool,
+    /// Exports wait for the person model to load; the editor's preview draws without the cutout meanwhile.
+    pub wait_for_person: bool,
     cam_size: Option<(u32, u32)>,
     faces: Option<FaceTrack>,
     speech: Option<Speech>,
@@ -78,6 +80,7 @@ impl Composer {
             person: None,
             cam_size: None,
             live: false,
+            wait_for_person: true,
             faces: None,
             speech: None,
             cues: None,
@@ -220,7 +223,15 @@ impl Composer {
         }
         let live = self.live;
         let worker = self.person.as_mut()?;
+        if !self.wait_for_person && worker.is_loading() {
+            return None;
+        }
         if live { worker.live(frame, MAX_LAG) } else { worker.exact(frame) }
+    }
+
+    /// The person model is still loading, so the cutout isn't in the picture yet.
+    pub fn person_loading(&self) -> bool {
+        self.person.as_ref().is_some_and(|w| w.is_loading())
     }
 
     pub fn cursor(&self) -> &SmoothedCursor {

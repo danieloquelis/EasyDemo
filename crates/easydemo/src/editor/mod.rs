@@ -175,6 +175,8 @@ pub struct Editor {
     pub playhead: f64,
     playing: Option<(Instant, f64)>,
     frame_dirty: bool,
+    /// The person model is loading; the preview is drawn again when it is there.
+    cutout_loading: bool,
     /// Preview pictures drawn since playback started.
     played_frames: u32,
     preview: preview::Preview,
@@ -298,6 +300,7 @@ impl Editor {
             playhead: 0.0,
             playing: None,
             frame_dirty: true,
+            cutout_loading: false,
             played_frames: 0,
             preview: Default::default(),
             tab: Tab::Background,
@@ -594,6 +597,7 @@ impl Editor {
         let layout = comp.layout(self.quality.height());
         let s = self.project.timeline.to_source(self.playhead).map(|(_, s)| s).unwrap_or(0.0);
         comp.live = self.playing.is_some();
+        comp.wait_for_person = false;
         match self.preview.draw(comp, s, layout) {
             Ok(()) => {
                 self.played_frames += 1;
@@ -1032,6 +1036,36 @@ impl Editor {
         cx.notify();
     }
 
+    /// True while the person model loads in the background (seconds on Windows). Draws the preview again when it is
+    /// ready, without holding up the window meanwhile.
+    fn watch_cutout(&mut self, cx: &mut Context<Self>) -> bool {
+        let loading = self.composer.as_ref().is_some_and(|c| c.person_loading());
+        if loading && !self.cutout_loading {
+            self.cutout_loading = true;
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(150)).await;
+                    let ready = this
+                        .update(cx, |this, cx| {
+                            if this.composer.as_ref().is_some_and(|c| c.person_loading()) {
+                                return false;
+                            }
+                            this.cutout_loading = false;
+                            this.frame_dirty = true;
+                            cx.notify();
+                            true
+                        })
+                        .unwrap_or(true);
+                    if ready {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        loading
+    }
+
     fn render_preview(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         self.ensure_frame();
         let aspect = self.project.style.aspect;
@@ -1053,6 +1087,13 @@ impl Editor {
                 .into_any_element(),
             (None, Some(picture)) => picture,
             (None, None) => div().into_any_element(),
+        };
+        let content = if self.watch_cutout(cx) {
+            let note = div().px(px(14.)).py(px(6.)).rounded_full().bg(black(0.7)).text_size(px(12.)).text_color(white(0.9));
+            let note = div().absolute().top(px(12.)).left_0().right_0().flex().justify_center().child(note.child("Preparing the cutout…"));
+            div().relative().size_full().child(content).child(note).into_any_element()
+        } else {
+            content
         };
         let content = self.camera_overlay(content, cx);
         let quality_name = |q: Quality| match q {

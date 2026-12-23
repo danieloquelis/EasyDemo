@@ -1,6 +1,8 @@
 //! On-device analysis of the camera picture: person mask and face position.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use serde::{Deserialize, Serialize};
@@ -25,14 +27,20 @@ pub struct PersonWorker {
     done: Receiver<Option<MaskedFrame>>,
     busy: bool,
     latest: Option<MaskedFrame>,
+    /// Set when the model has loaded (or failed to), which can take seconds on Windows.
+    loaded: Arc<AtomicBool>,
 }
 
 impl PersonWorker {
     pub fn new() -> anyhow::Result<Self> {
         let (jobs, todo) = channel::<Frame>();
         let (send, done) = channel();
+        let loaded = Arc::new(AtomicBool::new(false));
+        let flag = loaded.clone();
         std::thread::Builder::new().name("person-mask".into()).spawn(move || {
-            let mut person = match PersonMask::new() {
+            let person = PersonMask::new();
+            flag.store(true, Ordering::Release);
+            let mut person = match person {
                 Ok(p) => p,
                 Err(e) => return log::warn!("person mask: {e:#}"),
             };
@@ -49,7 +57,12 @@ impl PersonWorker {
                 }
             }
         })?;
-        Ok(Self { jobs, done, busy: false, latest: None })
+        Ok(Self { jobs, done, busy: false, latest: None, loaded })
+    }
+
+    /// True while the model is still loading: asking for a mask now would wait for it.
+    pub fn is_loading(&self) -> bool {
+        !self.loaded.load(Ordering::Acquire)
     }
 
     fn finish(&mut self, out: Option<MaskedFrame>) {

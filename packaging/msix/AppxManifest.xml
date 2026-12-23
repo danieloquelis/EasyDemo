@@ -32,9 +32,9 @@
   <Capabilities>
     <!-- An ordinary desktop app. -->
     <rescap:Capability Name="runFullTrust" />
-    <!-- Recording a window or display that the user picked in EasyDemo's own picker, without Windows' yellow frame
-         around it (the frame would be in the recording). -->
-    <rescap:Capability Name="graphicsCaptureProgrammatic" />
+    <!-- Recording without Windows' yellow frame around the window or display (the frame would be in the recording).
+         graphicsCaptureProgrammatic isn't needed: a full-trust app may record what the user picks in its own picker,
+         and the Store refused it. -->
     <rescap:Capability Name="graphicsCaptureWithoutBorder" />
     <!-- Only to download the speech model for captions, once. -->
     <Capability Name="internetClient" />

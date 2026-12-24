@@ -8,6 +8,10 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      package_version:
+        description: Another number for the Store package only, such as 3.0.1 (the Store takes each number once)
+        required: false
   release:
     types: [published]
 
@@ -45,7 +49,9 @@ jobs:
 
       - name: Build the installer and the Store package
         shell: pwsh
-        run: ./scripts/package-windows.ps1 -Store
+        env:
+          PACKAGE_VERSION: ${{ inputs.package_version }}
+        run: ./scripts/package-windows.ps1 -Store -PackageVersion "$env:PACKAGE_VERSION"
 
       - name: Keep the files
         uses: actions/upload-artifact@v4

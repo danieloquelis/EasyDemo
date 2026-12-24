@@ -7,6 +7,9 @@
 param(
     # The identity Partner Center gave EasyDemo (Store ID 9NJDWBZGWP3B), for the package that is uploaded.
     [switch]$Store,
+    # The Store never takes two different packages with one number, not even after refusing the first. This gives the
+    # package its own number, such as 3.0.1, while the app and the installer keep the version in Cargo.toml.
+    [string]$PackageVersion,
     [string]$IdentityName = "EasyDemo.Test",
     [string]$Publisher = "CN=EasyDemo Test",
     [string]$PublisherDisplayName = "EasyDemo"
@@ -32,15 +35,16 @@ Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item target\release\easydemo.exe "$stage\EasyDemo.exe"
 Copy-Item -Recurse packaging\msix\Assets "$stage\Assets"
-$numbers = ($version -split '[.-]')[0..2] -join '.'
+if (-not $PackageVersion) { $PackageVersion = ($version -split '[.-]')[0..2] -join '.' }
+if ($PackageVersion -notmatch '^\d+\.\d+\.\d+$') { throw "The package version must look like 1.2.3, not $PackageVersion" }
 (Get-Content packaging\msix\AppxManifest.xml -Raw).
     Replace("{IdentityName}", $IdentityName).
     Replace("{Publisher}", [Security.SecurityElement]::Escape($Publisher)).
     Replace("{PublisherDisplayName}", [Security.SecurityElement]::Escape($PublisherDisplayName)).
-    Replace("{Version}", "$numbers.0") | Set-Content "$stage\AppxManifest.xml" -Encoding UTF8
+    Replace("{Version}", "$PackageVersion.0") | Set-Content "$stage\AppxManifest.xml" -Encoding UTF8
 $makeappx = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\makeappx.exe" | Sort-Object FullName | Select-Object -Last 1
 if (-not $makeappx) { throw "makeappx.exe not found: install the Windows SDK" }
-$msix = "target\dist\EasyDemo-$version.msix"
+$msix = "target\dist\EasyDemo-$PackageVersion.msix"
 & $makeappx.FullName pack /o /d $stage /p $msix | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "makeappx failed" }
 "Wrote $msix ($([math]::Round((Get-Item $msix).Length / 1MB, 1)) MB)"
